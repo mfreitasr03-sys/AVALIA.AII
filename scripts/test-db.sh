@@ -30,6 +30,14 @@ if [ -f "$ROOT/supabase/tests/permissions.sql" ] && [ "${SKIP_PERMISSIONS:-0}" !
 fi
 
 # ---------------------------------------------------------------------------
+# Créditos e pagamentos: integridade, RLS e grants
+# ---------------------------------------------------------------------------
+if [ -f "$ROOT/supabase/tests/credits.sql" ]; then
+  echo "== créditos e pagamentos"
+  $PSQL -f "$ROOT/supabase/tests/credits.sql"
+fi
+
+# ---------------------------------------------------------------------------
 # Corrida: claim_due_messages x claim_message ("Disparar agora") na mesma mensagem
 # ---------------------------------------------------------------------------
 echo "== corrida na reserva"

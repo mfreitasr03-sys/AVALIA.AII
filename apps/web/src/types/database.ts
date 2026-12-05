@@ -4,7 +4,18 @@
 // Quando o projeto Supabase existir, substitua por tipos gerados:
 //   pnpm exec supabase gen types typescript --project-id <id> --schema public > apps/web/src/types/database.ts
 
-import type { ConsentSource, MessageStatus, Segment, SubscriptionStatus, WhatsappStatus } from "@anota/shared";
+import type {
+  ConsentSource,
+  CreditSource,
+  LedgerEntryType,
+  MessageStatus,
+  PaymentKind,
+  PaymentStatus,
+  Segment,
+  SubscriptionPlan,
+  SubscriptionStatus,
+  WhatsappStatus,
+} from "@anota/shared";
 
 type Timestamp = string;
 
@@ -101,8 +112,9 @@ export type Database = {
           id: string;
           business_id: string;
           status: SubscriptionStatus;
-          plan: "monthly" | "annual" | null;
+          plan: SubscriptionPlan | null;
           trial_ends_at: Timestamp;
+          current_period_start: Timestamp | null;
           current_period_end: Timestamp | null;
           billing_provider: string;
           provider_customer_id: string | null;
@@ -290,6 +302,60 @@ export type Database = {
         Update: never;
         Relationships: [];
       };
+      payments: {
+        Row: {
+          id: string;
+          business_id: string;
+          provider: string;
+          provider_payment_id: string;
+          kind: PaymentKind;
+          plan: SubscriptionPlan;
+          credits: number | null;
+          amount_cents: number;
+          currency: string;
+          status: PaymentStatus;
+          period_start: Timestamp | null;
+          period_end: Timestamp | null;
+          paid_at: Timestamp | null;
+          created_at: Timestamp;
+          updated_at: Timestamp;
+        };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      credit_grants: {
+        Row: {
+          id: string;
+          business_id: string;
+          source: CreditSource;
+          plan: SubscriptionPlan | null;
+          payment_id: string | null;
+          quantity: number;
+          remaining: number;
+          period_start: Timestamp | null;
+          valid_from: Timestamp;
+          expires_at: Timestamp;
+          created_at: Timestamp;
+        };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      credit_ledger: {
+        Row: {
+          id: number;
+          business_id: string;
+          grant_id: string;
+          entry_type: LedgerEntryType;
+          amount: number;
+          message_id: string | null;
+          created_at: Timestamp;
+        };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
       webhook_events: {
         Row: {
           id: number;
@@ -333,6 +399,11 @@ export type Database = {
       segment_t: Segment;
       msg_status_t: MessageStatus;
       sub_status_t: SubscriptionStatus;
+      plan_t: SubscriptionPlan;
+      credit_source_t: CreditSource;
+      ledger_entry_t: LedgerEntryType;
+      payment_kind_t: PaymentKind;
+      payment_status_t: PaymentStatus;
       wa_status_t: WhatsappStatus;
       consent_source_t: ConsentSource;
     };

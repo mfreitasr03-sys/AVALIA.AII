@@ -3,13 +3,51 @@
 
 export const PRODUCT_NAME = "Anota.Ai";
 
+/**
+ * Planos à venda. Créditos = mensagens por ciclo da assinatura (não acumulam entre ciclos).
+ * Pacote adicional: créditos avulsos do próprio plano, válidos por PACK_VALIDITY_DAYS.
+ */
 export const PLANS = {
-  monthly: { label: "Mensal", priceCents: 2990, interval: "month" },
-  annual: { label: "Anual", priceCents: 25000, interval: "year" },
+  essencial: {
+    label: "Essencial",
+    priceCents: 2990,
+    interval: "month",
+    creditsPerCycle: 20,
+    pack: { credits: 5, priceCents: 800 },
+  },
+  profissional: {
+    label: "Profissional",
+    priceCents: 5990,
+    interval: "month",
+    creditsPerCycle: 50,
+    pack: { credits: 10, priceCents: 1000 },
+  },
 } as const;
 export type Plan = keyof typeof PLANS;
+/** Ordem crescente: base para recomendar upgrade. */
+export const PLAN_ORDER: readonly Plan[] = ["essencial", "profissional"];
 
-export const TRIAL_DAYS = 7;
+/** Planos antigos: fora de venda, mantidos só para ler assinaturas históricas. */
+export const LEGACY_PLANS = {
+  monthly: { label: "Mensal (antigo)", priceCents: 2990, interval: "month" },
+  annual: { label: "Anual (antigo)", priceCents: 25000, interval: "year" },
+} as const;
+export type LegacyPlan = keyof typeof LEGACY_PLANS;
+/** Valores possíveis de subscriptions.plan (enum plan_t). */
+export type SubscriptionPlan = Plan | LegacyPlan;
+
+export const TRIAL = { days: 7, credits: 10 } as const;
+export const TRIAL_DAYS = TRIAL.days;
+export const PACK_VALIDITY_DAYS = 30;
+
+export const CREDIT_SOURCES = ["trial", "plan_cycle", "pack", "adjustment"] as const;
+export type CreditSource = (typeof CREDIT_SOURCES)[number];
+export const LEDGER_ENTRY_TYPES = ["grant", "consume", "refund", "expire", "revoke"] as const;
+export type LedgerEntryType = (typeof LEDGER_ENTRY_TYPES)[number];
+export const PAYMENT_KINDS = ["subscription", "pack"] as const;
+export type PaymentKind = (typeof PAYMENT_KINDS)[number];
+export const PAYMENT_STATUSES = ["pending", "paid", "failed", "refunded", "canceled"] as const;
+export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
 export const SEND_RULES = {
   /** RN-08: tempo de espera entre atendimento e envio */

@@ -20,7 +20,10 @@ São 12 tabelas no Postgres do Supabase, todas ligadas a `businesses` por `busin
 | `opt_outs` | Telefones que pediram para sair | N:1 com `businesses` |
 | `subscriptions` | Trial e assinatura | 1:1 com `businesses` |
 | `csv_imports` | Histórico e erros de cada importação | N:1 com `businesses` |
-| `webhook_events` | Log idempotente de webhooks (Stripe, Z-API) | sem FK |
+| `payments` | Cobranças do provedor (assinatura ou pacote) | N:1 com `businesses`; único por `provider` + `provider_payment_id` |
+| `credit_grants` | Concessões de créditos (trial, ciclo, pacote, ajuste) com validade | N:1 com `businesses`; 0..1 por `payments` |
+| `credit_ledger` | Livro só de inclusão: concessão, consumo, estorno, expiração, revogação | N:1 com `credit_grants`; N:1 com `messages` |
+| `webhook_events` | Log idempotente de webhooks (provedor de pagamento, Z-API) | sem FK |
 
 ```
 auth.users 1─1 businesses 1─1 subscriptions
@@ -116,11 +119,32 @@ Escrita apenas pelo servidor (service role): o navegador só lê.
 
 ### `subscriptions`
 
-`status` (`trialing`, `active`, `past_due`, `expired`, `canceled`), `plan` (`monthly` = R$ 29,90, `annual` = R$ 250,00), `trial_ends_at`, `current_period_end`, `billing_provider`, `provider_customer_id`, `provider_subscription_id`. Escrita apenas pelos webhooks do Stripe e pelo job de trial.
+`status` (`trialing`, `active`, `past_due`, `expired`, `canceled`), `plan` (`essencial`, `profissional`; `monthly` e `annual` são planos antigos, fora de venda, mantidos no histórico), `current_period_start`, `trial_ends_at`, `current_period_end`, `billing_provider`, `provider_customer_id`, `provider_subscription_id`. Escrita apenas pelos webhooks do Stripe e pelo job de trial.
 
 ### `csv_imports`
 
 Contadores (`total_rows`, `valid_rows`, `error_rows`, `duplicate_rows`), `errors` em jsonb (`[{linha, motivo}]`), `consent_declared_at` (declaração de consentimento da RN-17) e `confirmed_at`.
+
+### `payments`
+
+Uma linha por cobrança do provedor, independente de qual seja (`provider` + `provider_payment_id` únicos). `kind` = `subscription` (exige `period_start`/`period_end` do ciclo pago) ou `pack` (exige `credits`). `status`: `pending`, `paid` (exige `paid_at`), `failed`, `refunded`, `canceled`. Escrita só pelo servidor; o dono lê o próprio histórico.
+
+### `credit_grants`
+
+Cada concessão: `source` (`trial`, `plan_cycle`, `pack`, `adjustment`), `plan`, `payment_id`, `quantity`, `remaining`, `period_start` (trial e ciclo), `valid_from`, `expires_at`.
+
+- Unicidade: uma concessão por pagamento; uma `plan_cycle` por negócio e `period_start`; um `trial` por negócio. Pacote exige pagamento do mesmo negócio (FK composta).
+- `remaining` nasce igual a `quantity` e só muda por lançamento no ledger (trigger); `check (remaining between 0 and quantity)` impede saldo negativo.
+- Só inclusão para o servidor (sem UPDATE/DELETE); o dono só lê.
+
+### `credit_ledger`
+
+Livro só de inclusão (sem UPDATE/DELETE para nenhum papel da API). `entry_type` e sinal de `amount`: `grant` (+, gerado automaticamente ao criar a concessão), `consume` (−), `refund` (+), `expire` (−), `revoke` (−).
+
+- Uma mensagem consome cada concessão no máximo uma vez, mas pode consumir de várias; o par `grant_id` + `message_id` rastreia exatamente o que foi usado.
+- Estorno: um por par concessão/mensagem e nunca maior que o consumido. Expiração e revogação: uma por concessão.
+- Consumo e estorno exigem `message_id` do mesmo negócio. Se o titular for excluído (LGPD), `message_id` vira nulo e o lançamento financeiro permanece.
+- Saldo do negócio = soma de `remaining` das concessões válidas (`now()` entre `valid_from` e `expires_at`). O motor de consumo (ordem, reserva atômica) entra no PR seguinte; até lá o envio segue a RN-18.
 
 ### `webhook_events`
 
@@ -138,6 +162,8 @@ Contadores (`total_rows`, `valid_rows`, `error_rows`, `duplicate_rows`), `errors
 | `get_whatsapp_credentials(business_id)` | só service role: ID e token da Z-API (lidos do Vault) |
 | `claim_due_messages(limit)` | só service role: reserva mensagens vencidas, 1 por negócio, `SKIP LOCKED`, revalidando o status na linha travada (sem reserva dupla em execuções simultâneas); marca como `failed` as presas em `sending` há > 10 min |
 | `claim_message(message_id, business_id)` | só service role: reserva uma mensagem para "Disparar agora" |
+| `credit_grant_init()` / `credit_grant_open_ledger()` | triggers de `credit_grants`: saldo inicial e lançamento `grant` |
+| `credit_ledger_apply()` | trigger de `credit_ledger`: valida negócio, mensagem e estorno, e aplica o lançamento em `remaining` |
 | `register_click(token, user_agent, ip_hash, is_bot)` | só service role: grava o clique e devolve o `review_url` (RN-10) |
 | `register_opt_out(business_id, phone, source)` | só service role: grava o opt-out e cancela os envios pendentes daquele telefone (RN-12) |
 
