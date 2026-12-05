@@ -3,7 +3,7 @@ import { jsonError, secretsMatch } from "@/lib/api";
 import { getBillingProvider } from "@/lib/billing";
 import { normalizeAsaasEvent } from "@/lib/billing/asaas-events";
 import { toEventMetadata } from "@/lib/billing/asaas-webhook";
-import { BILLING_PROVIDER, processPendingBillingEvents } from "@/lib/billing/process-events";
+import { BILLING_PROVIDER, processBillingEvent } from "@/lib/billing/process-events";
 import { getBillingConfig } from "@/lib/env";
 import { createAdminClient } from "@/lib/supabase/admin";
 
@@ -16,7 +16,8 @@ export const maxDuration = 30;
 // do Asaas é defesa adicional na borda).
 //
 // 1. autentica → 2. valida e normaliza (Zod, sem dados pessoais) → 3. grava em webhook_events ANTES de
-// responder sucesso (idempotente por id do evento) → 4. processa a fila (este e eventuais pendentes) →
+// responder sucesso (idempotente por id do evento) → 4. processa só este evento (pendentes antigos são
+// retomados pelo job /api/jobs/billing-events) →
 // 5. responde 200. Falha de processamento NÃO vira erro HTTP: o evento fica pendente para nova tentativa
 // (respostas não-2xx fazem o Asaas penalizar/pausar a fila). Só falha ao GRAVAR responde 500.
 export async function POST(request: NextRequest) {
@@ -63,9 +64,9 @@ export async function POST(request: NextRequest) {
   }
 
   // Evento gravado: daqui em diante a resposta é 200. O processamento é melhor-esforço.
-  let processed: Awaited<ReturnType<typeof processPendingBillingEvents>> | null = null;
+  let processed: Awaited<ReturnType<typeof processBillingEvent>> | null = null;
   try {
-    processed = await processPendingBillingEvents(admin, () => getBillingProvider(), { limit: 10 });
+    processed = await processBillingEvent(admin, () => getBillingProvider(), event.eventId);
   } catch (error) {
     console.error("[webhook.asaas.process]", error instanceof Error ? error.message : "erro interno");
   }
