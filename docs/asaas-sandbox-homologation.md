@@ -53,7 +53,9 @@ pago e a reversão do cancelamento (estratégia A: remover as cobranças futuras
 ### 2.2 Hipóteses a comprovar [H]
 
 - H1. `endDate` impede a geração de novas cobranças com vencimento posterior a ele.
-- H2. `endDate` não remove nem altera cobranças já geradas (pendentes, vencidas ou pagas).
+- H2. `endDate` não remove nem altera cobranças **já geradas e ainda pendentes** no momento em que o `endDate` é
+  definido. Verificação principal: T1b; T6a verifica, à parte, a transição dessa cobrança de pendente para vencida e a
+  sua preservação. Este roteiro **não** cobre nem infere o comportamento do `endDate` sobre cobranças já pagas.
 - H3. `endDate` pode ser limpo (`null`) ou prorrogado, e a geração é retomada sem duplicar cobranças.
 - H4. Remover uma cobrança de assinatura não encerra a assinatura nem é recriada pela recorrência.
 - H5. A restauração devolve a cobrança a `PENDING` (ou `OVERDUE`), com mesmo id, valor e vencimento, inclusive com
@@ -126,7 +128,7 @@ Regras:
 | S8 | hoje + 5 | **X3c**, **T4** variação (b) | 1. (C2) confirmar C1 e C2 · 2. `PUT endDate` = dia anterior ao vencimento da C2 · 3. `DELETE` da C2 · 4. restaurar a C2 com o `endDate` ativo · 5. pagar a C2 |
 | S9 | hoje + 5 | T7 (`PUT` repetido) | 1. confirmar o estado · 2. `PUT endDate` · 3. o mesmo `PUT` de novo |
 | S4 | hoje + 5 | **T10**, **T3a** (paga) | 1. (C2) confirmar C1 e C2 pendentes · 2. simular o pagamento da C1 · 3. confirmar C1 paga · 4. **T10:** `PUT value` 59,90 com `updatePendingPayments: true` · 5. **T3a:** `DELETE` da C1 paga (recusa esperada) |
-| S5 | hoje | **T6a**, **T3b** (vencida), **T4a** | Dia 1: 1. confirmar C1 vencida (`PAYMENT_OVERDUE` registrado) · 2. `PUT endDate` anterior ao vencimento da C1 · 3. confirmar a C1 preservada · 4. `DELETE` da C1 (= **T3b**) · 5. restaurar a C1 (= **T4a**) e registrar o estado |
+| S5 | amanhã | **T6a**, **T3b** (vencida), **T4a** | Dia 0: 1. confirmar C1 **pendente** e existente (vencimento amanhã) · 2. `PUT endDate` = hoje (anterior ao vencimento da C1) · 3. `GET`: confirmar que a C1 continua existindo e registrar o estado · Após o vencimento da C1 (a partir do dia 2): 4. confirmar que a **mesma** C1 (mesmo id) está vencida (`PAYMENT_OVERDUE` registrado) e preservada · 5. `DELETE` da C1 (= **T3b**) · 6. restaurar a C1 (= **T4a**) e registrar o estado |
 | S10 | hoje | **T6b** | Dia 1: 1. confirmar C1 vencida, nunca removida nem restaurada · 2. `DELETE /subscriptions/{id}` · 3. registrar destino da C1, status da assinatura e eventos |
 | S6 | hoje + 5 | **T9a**, T7 (`DELETE` da assinatura repetido), **T4** variação (c) | 1. simular o pagamento da C1 · 2. (C2) confirmar C1 paga e C2 pendente · 3. **T9a:** `DELETE /subscriptions/{id}` · 4. T7: o mesmo `DELETE` de novo · 5. **T4c:** restaurar a C2 removida com a assinatura |
 | S7 | hoje | **T9b** | Dia 1: 1. (C2) confirmar C1 vencida e C2 pendente · 2. `DELETE /subscriptions/{id}` |
@@ -154,7 +156,7 @@ criação da assinatura. Não está documentado se o Asaas gera, na criação, c
   para a validação definitiva (janela não confirmada); registrar e não improvisar.
 
 Efeito na prontidão: **T1b**, **T9b**, **T10**, **T4** (base, b, c), **X3** e as repetições de T7 em S2 dependem da
-C2; **T6a** e **T6b** não dependem (registrar se a C2 existe, pois o `endDate` e o `DELETE` da assinatura podem
+C2; **T6a** e **T6b** não dependem da C2 (registrar se a C2 existe, pois o `endDate` e o `DELETE` da assinatura podem
 afetá-la); **T9b** só está pronto com a C1 vencida **e** a C2 pendente no momento da execução, e nunca é substituído
 por T6b ou outro teste.
 
@@ -182,10 +184,12 @@ qualquer campo fora da lista é descartado.
 
 - **Dia 0:** criar o cliente fictício; teste rápido do webhook (assinatura descartável cujo `PAYMENT_CREATED` precisa
   chegar — sem isso, parar); criar AJ1–AJ3, S2, S4–S11 e registrar a verificação da seção 3.2; calcular a data prevista
-  da janela de cada AJ; executar as operações iniciais de AJ1, AJ2 e AJ3 e as sequências completas de S11 (até o
-  registro do estado), S2, S8, S9, S4 e S6, na ordem da seção 3.1.
-- **Dia 1:** verificação de 24 h de AJ1, AJ2, AJ3 e S11; repetir a verificação da C2 onde aplicável; S5 (T6a, T3b,
-  T4a), S10 (T6b) e S7 (T9b).
+  da janela de cada AJ; executar as operações iniciais de AJ1, AJ2 e AJ3, os passos 1–3 da S5 (`endDate` com a C1
+  pendente) e as sequências completas de S11 (até o registro do estado), S2, S8, S9, S4 e S6, na ordem da seção 3.1.
+- **Dia 1:** verificação de 24 h de AJ1, AJ2, AJ3 e S11; repetir a verificação da C2 onde aplicável; S10 (T6b) e S7
+  (T9b). Na S5, a C1 vence neste dia: só consultar (`GET`), sem operação.
+- **Após o vencimento da C1 da S5 (a partir do dia 2):** quando o `GET` mostrar a mesma C1 vencida e o
+  `PAYMENT_OVERDUE` estiver registrado, passos 4–6 da S5 (T6a, T3b, T4a).
 - **Dia de cada janela prevista:** AJ1, AJ2 e AJ3 — listagem antes e depois e eventos; registrar datas prevista e
   observada.
 - **Fechamento:** T8, X1 e X2 sobre os eventos mascarados; formulários e checklists da seção 7.
@@ -197,10 +201,10 @@ qualquer campo fora da lista é descartado.
 | T1a | AJ1 | Sim | Sim | Só C1 gerada | 24 h + janela |
 | T1b | S11 | Sim | Sim | C1 e C2 pendentes (C2) | 24 h |
 | T2 | AJ2 | Sim | Sim | Só C1 gerada | 24 h + janela |
-| T3a / T3b | S4 / S5 | Sim | Sim | C1 paga (simulação) / C1 vencida | T3b: dia 1 |
-| T4 (base, a, b, c) | S2, S5, S8, S6 | Sim | Sim | C2 removida; vencida; com `endDate`; assinatura removida | a: dia 1 |
+| T3a / T3b | S4 / S5 | Sim | Sim | C1 paga (simulação) / C1 vencida | T3b: após o vencimento da C1 da S5 (dia 2+) |
+| T4 (base, a, b, c) | S2, S5, S8, S6 | Sim | Sim | C2 removida; vencida; com `endDate`; assinatura removida | a: dia 2+ |
 | T5 | AJ3 | Sim | Sim | `endDate` aplicado e limpo antes da janela | 24 h + janela |
-| T6a / T6b | S5 / S10 | Sim | Sim | C1 vencida | dia 1 |
+| T6a / T6b | S5 / S10 | Sim | Sim | S5: C1 pendente com `endDate` (dia 0) e depois vencida / S10: C1 vencida | T6a: dia 0 e dia 2+ / T6b: dia 1 |
 | T7 | S2, S9, S6 | Sim | Sim | Removida, ativa, `endDate`, assinatura removida | Não |
 | T8 | Todas | Não | Sim | — | Durante todos |
 | T9a / T9b | S6 / S7 | Sim | Sim | Paga + pendente / vencida + pendente (C2) | T9b: dia 1 |
@@ -276,7 +280,7 @@ Dividido em **T1a** (H1) e **T1b** (H2). **T1 só é aprovado se T1a e T1b forem
 
 ### T3 — `DELETE /payments/{id}` por estado
 
-- **Subtestes:** **T3a** (cobrança paga, S4) e **T3b** (cobrança vencida, S5, passo 4 do T6a), aprovados
+- **Subtestes:** **T3a** (cobrança paga, S4) e **T3b** (cobrança vencida, S5, passo 5 da S5 no T6a), aprovados
   individualmente.
 - **Pré-condições:** T3a — C1 paga (simulação de pagamento do sandbox); T3b — C1 vencida.
 - **Chamadas:** `DELETE /payments/{C1 paga}` (T3a) e `DELETE /payments/{C1 vencida}` (T3b).
@@ -288,7 +292,7 @@ Dividido em **T1a** (H1) e **T1b** (H2). **T1 só é aprovado se T1a e T1b forem
 
 ### T4 — `POST /payments/{id}/restore`
 
-- **Assinaturas:** base em S2; variação (a) em S5 (= **T4a**, passo 5 do T6a); (b) em S8; (c) em S6.
+- **Assinaturas:** base em S2; variação (a) em S5 (= **T4a**, passo 6 da S5 no T6a); (b) em S8; (c) em S6.
 - **Pré-condições:** base — C2 removida em S2, vencimento futuro.
 - **Chamada:** `POST /payments/{C2}/restore`.
 - **Observar:** mesmo id; status `PENDING`; valor e vencimento originais; volta à listagem; link de pagamento
@@ -320,19 +324,25 @@ Itens do T6 original: (1) `PUT endDate` anterior ao vencimento da vencida; (2) `
 existente e destino dela; (6) eventos `PAYMENT_OVERDUE`, `PAYMENT_DELETED`, `PAYMENT_RESTORED`. Dividido em **T6a** e
 **T6b**; **T6 só é aprovado se T6a e T6b forem aprovados.** T9b **não** substitui T6b.
 
-#### T6a — `endDate`, remoção e restauração da vencida — S5 (itens 1, 2, 3, 4, 6)
+#### T6a — `endDate` com a cobrança pendente, transição para vencida, remoção e restauração — S5 (itens 1, 2, 3, 4, 6)
 
-- **Pré-condições:** S5 com 1º vencimento hoje; no dia 1, C1 vencida (`PAYMENT_OVERDUE` registrado). A C2 não é
+- **Pré-condições:** S5 com 1º vencimento **amanhã**; no dia 0, C1 **pendente** e existente na listagem. A C2 não é
   necessária; registrar se existe.
-- **Chamadas (em ordem):** `PUT endDate` anterior ao vencimento da C1; `DELETE` da C1 (= **T3b**); `restore` da C1
-  (= **T4a**).
-- **Observar:** C1 preservada após o `endDate`; remoção e `PAYMENT_DELETED`; estado após a restauração (`OVERDUE`?) e
-  `PAYMENT_RESTORED`.
-- **Evidência:** respostas; `GET`s antes/depois de cada passo; eventos.
+- **Chamadas (em ordem):**
+  1. dia 0: `PUT endDate` = hoje (anterior ao vencimento da C1), seguido de `GET` confirmando que a C1 continua
+     existindo, com o estado registrado;
+  2. após o vencimento (a partir do dia 2), com a **mesma** C1 vencida e preservada: `DELETE` da C1 (= **T3b**);
+  3. `restore` da C1 (= **T4a**).
+- **Observar:** C1 preservada logo após o `endDate` (H2: cobrança gerada e pendente); transição da mesma C1 de pendente
+  para vencida, com `PAYMENT_OVERDUE`, sem remoção; remoção e `PAYMENT_DELETED`; estado após a restauração
+  (`OVERDUE`?) e `PAYMENT_RESTORED`.
+- **Evidência:** respostas; `GET`s antes/depois de cada passo (inclusive o do dia 0 e o que confirma a vencida); eventos.
+- **Rastreabilidade ao T6 original:** o item (1) é executado antes do vencimento, com a cobrança ainda pendente; o item
+  (2) é verificado na mesma cobrança depois que ela passa a vencida.
 
 #### T6b — `DELETE` da assinatura com a vencida existente — S10 (itens 5, 6)
 
-- **Pré-condições:** S10 com 1º vencimento hoje; no dia 1, C1 vencida, **nunca removida nem restaurada**. A C2 não é
+- **Pré-condições:** S10 com 1º vencimento hoje; no dia 1, C1 vencida, **nunca removida nem restaurada** (sem `endDate`). A C2 não é
   necessária; registrar se existe (o destino observado vale para o conjunto registrado).
 - **Chamada:** `DELETE /subscriptions/{id}`.
 - **Observar:** destino da C1; status da assinatura; `SUBSCRIPTION_DELETED` e `PAYMENT_DELETED`.
@@ -461,7 +471,9 @@ Regras adicionais:
 - **Composição:** T1 = T1a + T1b; T6 = T6a + T6b; T9 = T9a + T9b. O teste composto só é aprovado com **todos** os
   subtestes aprovados; um subteste bloqueado ou reprovado impede a aprovação do composto.
 - **Aprovação individual:** T3b, T4a, T6a e T6b são registrados e aprovados **individualmente**, mesmo quando
-  compartilham a sequência da S5 (T3b = passo 4 e T4a = passo 5 do T6a). A aprovação de um não implica a dos demais.
+  compartilham a sequência da S5 (T3b = passo 5 e T4a = passo 6 da S5). A aprovação de um não implica a dos demais.
+  O T6a exige, além disso, o registro do dia 0 (C1 pendente e existente após o `PUT endDate`) e a confirmação, após o
+  vencimento, de que a **mesma** C1 está vencida e preservada; sem esses registros, T3b e T4a não são executados.
 - **Mesma assinatura:** a aprovação definitiva de T1a, T2 e T5 exige que a verificação inicial e a janela tenham sido
   observadas na mesma AJ em que a operação inicial foi executada e registrada.
 - **Bloqueio por C2:** "Bloqueado — C2 ausente" não é aprovação nem reprovação; o teste fica pendente até o
@@ -486,7 +498,7 @@ A estratégia A fica bloqueada (exige nova decisão de arquitetura) se ocorrer q
 - a restauração é recusada para cobrança com vencimento futuro (T4);
 - não é possível limpar nem prorrogar o `endDate` (T5);
 - uma cobrança paga pode ser removida (T3);
-- `endDate` remove ou altera cobranças já geradas (T1b/T6a);
+- `endDate` remove ou altera cobranças já geradas e pendentes no momento de sua definição (T1b/T6a);
 - cobrança removida ainda aceita pagamento, ou a restaurada muda de id/valor/vencimento (X3);
 - eventos sem vínculo confiável com assinatura e cobrança (X1).
 
@@ -506,6 +518,8 @@ A estratégia A fica bloqueada (exige nova decisão de arquitetura) se ocorrer q
 - [ ] Verificação da C2 registrada no dia 0 para todas as assinaturas (seção 3.2); AJ1–AJ3 **sem** C2.
 - [ ] Data prevista da janela calculada para AJ1–AJ3; operações iniciais A e B da AJ3 planejadas antes dela.
 - [ ] S10 sem nenhuma operação além da criação e dos `GET`s até o T6b.
+- [ ] S5 criada com 1º vencimento amanhã; `PUT endDate` (hoje) aplicado no dia 0 com a C1 pendente e o estado da C1
+      registrado por `GET`; passos 4–6 agendados para depois do vencimento.
 - [ ] Agenda do dia 1 e dos dias de janela definida com o operador.
 
 ### 7.2 Autorização da implementação da C4b-2
