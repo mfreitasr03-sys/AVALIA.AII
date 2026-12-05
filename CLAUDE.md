@@ -1,9 +1,9 @@
-# CLAUDE.md — Avalia.AI
+# CLAUDE.md — Anota.Ai
 
 ## O que é este projeto
 Micro SaaS brasileiro que automatiza o pedido de avaliação no Google via WhatsApp
 para salões, barbearias, clínicas de estética e consultórios odontológicos.
-Plano único: R$ 29/mês ou R$ 250/ano, trial de 7 dias sem cartão.
+Plano único: R$ 29,90/mês ou R$ 250,00/ano, trial de 7 dias sem cartão.
 
 A fonte de verdade do produto é `docs/spec.md`. Em caso de conflito entre este
 arquivo e a spec, a spec vence — e este arquivo deve ser corrigido.
@@ -58,7 +58,7 @@ src/
 - Todo cliente atendido recebe o pedido — proibido filtrar por satisfação ou oferecer brinde (política do Google)
 - Mesmo telefone: no máximo 1 pedido por negócio a cada 30 dias
 - Trial: 7 dias sem cartão. Depois, bloqueia disparo se não assinar
-- Plano único: R$ 29/mês ou R$ 250/ano
+- Plano único: R$ 29,90/mês ou R$ 250,00/ano
 - Limite MVP: 500 disparos/mês por conta (proteção contra abuso)
 - Ritmo anti-bloqueio: 1 mensagem a cada 20–45 s por número
 - Resposta "SAIR", "PARAR" ou "STOP" descadastra o telefone naquele negócio

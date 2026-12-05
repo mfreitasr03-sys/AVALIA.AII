@@ -1,4 +1,4 @@
-# Avalia.AI — API, webhooks e jobs
+# Anota.Ai — API, webhooks e jobs
 
 > Route handlers em `apps/web/src/app/api`. Toda entrada é validada com Zod.
 > Ao criar um endpoint novo, atualize este arquivo.
@@ -77,7 +77,7 @@ Resposta `201`:
 
 | Método | Rota | O que faz |
 | --- | --- | --- |
-| POST | `/api/billing/checkout` | Cria sessão do Stripe Checkout (`plan`: `monthly` R$ 29 ou `annual` R$ 250) |
+| POST | `/api/billing/checkout` | Cria sessão do Stripe Checkout (`plan`: `monthly` R$ 29,90 ou `annual` R$ 250,00) |
 | POST | `/api/billing/portal` | Abre o portal do cliente Stripe |
 
 ## Rotas públicas

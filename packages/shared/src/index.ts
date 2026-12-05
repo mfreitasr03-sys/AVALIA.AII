@@ -1,10 +1,10 @@
 // Tipos, enums e constantes de negócio compartilhados entre web e funções.
 // Mantenha em sincronia com supabase/migrations e docs/spec.md.
 
-export const PRODUCT_NAME = "Avalia.AI";
+export const PRODUCT_NAME = "Anota.Ai";
 
 export const PLANS = {
-  monthly: { label: "Mensal", priceCents: 2900, interval: "month" },
+  monthly: { label: "Mensal", priceCents: 2990, interval: "month" },
   annual: { label: "Anual", priceCents: 25000, interval: "year" },
 } as const;
 export type Plan = keyof typeof PLANS;

@@ -1,4 +1,4 @@
--- Avalia.AI — schema inicial do MVP
+-- Anota.Ai — schema inicial do MVP
 -- Ver docs/data-model.md e docs/spec.md (códigos RN-xx)
 
 -- ============================================================
@@ -52,8 +52,8 @@ create table businesses (
   monthly_send_limit int not null default 500,
   onboarding_completed_at timestamptz,
   activated_at timestamptz,
-  terms_version text not null,
-  terms_accepted_at timestamptz not null,
+  terms_version text,          -- preenchido no cadastro (metadata) ou no onboarding (login Google)
+  terms_accepted_at timestamptz,
   created_at timestamptz not null default now(),
   deleted_at timestamptz,
   check (send_window_start < send_window_end)
@@ -233,6 +233,34 @@ $$;
 create trigger businesses_create_trial
   after insert on businesses
   for each row execute function create_trial_subscription();
+
+-- RN-01: todo signup (e-mail ou Google) cria o negócio, e o trigger acima cria o trial.
+-- Lê do raw_user_meta_data enviado pelo cadastro: business_name, owner_whatsapp,
+-- terms_version, terms_accepted_at. Sem nome válido, usa 'Meu negócio' (ajustado no onboarding).
+create function handle_new_user() returns trigger
+  language plpgsql security definer set search_path = public as $$
+declare
+  meta jsonb := coalesce(new.raw_user_meta_data, '{}'::jsonb);
+  v_name text := left(btrim(coalesce(meta ->> 'business_name', '')), 60);
+begin
+  if char_length(v_name) < 2 then
+    v_name := 'Meu negócio';
+  end if;
+
+  insert into businesses (owner_id, name, owner_whatsapp_e164, terms_version, terms_accepted_at)
+  values (
+    new.id,
+    v_name,
+    nullif(meta ->> 'owner_whatsapp', ''),
+    nullif(meta ->> 'terms_version', ''),
+    case when meta ? 'terms_accepted_at' then (meta ->> 'terms_accepted_at')::timestamptz end
+  );
+  return new;
+end;
+$$;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function handle_new_user();
 
 -- RN-18: mensagens enviadas no mês corrente (fuso do negócio), sem testes
 create function sent_this_month(p_business_id uuid) returns int

@@ -1,10 +1,10 @@
-# Avalia.AI
+# Anota.Ai
 
 Gestão de reputação e avaliações para negócios locais: salões, barbearias, clínicas de estética e consultórios odontológicos.
 
-O Avalia.AI envia, pelo WhatsApp do próprio estabelecimento, um pedido de avaliação no Google para cada cliente atendido, algumas horas depois do atendimento. O dono acompanha no painel quantas mensagens saíram, quantos clientes clicaram no link e quantas avaliações novas apareceram no Google.
+O Anota.Ai envia, pelo WhatsApp do próprio estabelecimento, um pedido de avaliação no Google para cada cliente atendido, algumas horas depois do atendimento. O dono acompanha no painel quantas mensagens saíram, quantos clientes clicaram no link e quantas avaliações novas apareceram no Google.
 
-**Plano único:** R$ 29/mês ou R$ 250/ano · trial de 7 dias sem cartão.
+**Plano único:** R$ 29,90/mês ou R$ 250,00/ano · trial de 7 dias sem cartão.
 
 ## Estrutura
 

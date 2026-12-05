@@ -1,13 +1,13 @@
-# Avalia.AI — Especificação Funcional do MVP
+# Anota.Ai — Especificação Funcional do MVP
 
 > Fonte de verdade do produto. Versão 1.0 — dezembro de 2026.
 > Toda regra de negócio tem um código `RN-xx`; o código e os testes devem citá-lo.
 
 ## 1. Visão geral
 
-O Avalia.AI envia, pelo WhatsApp do próprio estabelecimento, um pedido de avaliação no Google para cada cliente atendido, X horas após o atendimento (padrão 2h), e mostra no painel quantas mensagens saíram, quantos clicaram e quantas avaliações novas apareceram.
+O Anota.Ai envia, pelo WhatsApp do próprio estabelecimento, um pedido de avaliação no Google para cada cliente atendido, X horas após o atendimento (padrão 2h), e mostra no painel quantas mensagens saíram, quantos clicaram e quantas avaliações novas apareceram.
 
-- **Plano único:** R$ 29/mês ou R$ 250/ano. Trial de 7 dias sem cartão.
+- **Plano único:** R$ 29,90/mês ou R$ 250,00/ano. Trial de 7 dias sem cartão.
 - **Persona:** dono(a) de salão, barbearia, clínica de estética ou consultório odontológico, 1 a 3 unidades, 30–50 anos, não técnico, vive no WhatsApp, faturamento de R$ 15k–80k/mês, com perfil no Google (ou querendo ter).
 - **Promessa:** "Seu cliente recebe o pedido de avaliação sozinho, depois do atendimento. Sem você fazer nada."
 
@@ -174,7 +174,7 @@ Barra de progresso de 4 passos. Cada passo salva ao avançar; o dono pode sair e
 ### T07 — Planos e assinatura
 
 - Status: Em teste (faltam N dias), Ativa, Pagamento pendente, Expirada, Cancelada.
-- Planos: Mensal R$ 29 ou Anual R$ 250. "Assinar" abre o Stripe Checkout.
+- Planos: Mensal R$ 29,90 ou Anual R$ 250,00. "Assinar" abre o Stripe Checkout.
 - Assinante: link para o portal do Stripe (trocar cartão, ver faturas, cancelar).
 
 ### T08 — Redirecionamento (`/r/[token]`)
@@ -215,7 +215,7 @@ Barra de progresso de 4 passos. Cada passo salva ao avançar; o dono pode sair e
 
 - **RN-17 — Consentimento:** só dispara para cliente com `consent_at` preenchido. Origem registrada: `manual` (checkbox), `csv_declaration` (declaração na importação) ou `test` (o próprio dono).
 - **RN-12 — Descadastro e exclusão:** resposta "SAIR", "PARAR" ou "STOP" (sem diferenciar maiúsculas e acentos) no WhatsApp, ou confirmação em `/sair/[token]`, cria `opt_outs` para o telefone naquele negócio; envios futuros ficam `skipped_opt_out`. "Excluir dados do cliente" apaga nome e telefone do cliente e todos os atendimentos e mensagens ligados a ele; o telefone continua em `opt_outs` se já estava lá.
-- O negócio é o **controlador** dos dados dos clientes dele; o Avalia.AI é o **operador**. Os Termos de Uso trazem a cláusula de tratamento de dados.
+- O negócio é o **controlador** dos dados dos clientes dele; o Anota.Ai é o **operador**. Os Termos de Uso trazem a cláusula de tratamento de dados.
 - Dados do cliente final: só nome, WhatsApp, data do atendimento e consentimento. Nada de CPF, e-mail ou dados de saúde.
 - Conteúdo das mensagens não é armazenado; só status, datas e template usado.
 - IP de clique só como hash; `click_events` com mais de 90 dias são apagados.
@@ -249,5 +249,5 @@ Antes de enviar, o worker checa nesta ordem: consentimento → opt-out → dupli
 ## 7. Pontos em aberto
 
 - [ ] Registrar o domínio do link curto.
-- [ ] Confirmar o modelo de conta integradora da Z-API (criação de uma instância por negócio via API) e o custo por instância frente ao ticket de R$ 29.
+- [ ] Confirmar o modelo de conta integradora da Z-API (criação de uma instância por negócio via API) e o custo por instância frente ao ticket de R$ 29,90.
 - [ ] Revisar Termos de Uso e cláusula de operador com advogado antes de cobrar o primeiro cliente.

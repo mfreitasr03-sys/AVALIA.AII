@@ -1,4 +1,4 @@
-# Avalia.AI — Modelo de dados
+# Anota.Ai — Modelo de dados
 
 > Schema completo: `supabase/migrations/20261205000000_initial_schema.sql`.
 > Ao alterar o banco, crie uma nova migração e atualize este arquivo.
@@ -54,10 +54,10 @@ auth.users 1─1 businesses 1─1 subscriptions
 | `timezone` | text | `America/Sao_Paulo` |
 | `monthly_send_limit` | int | padrão 500 (RN-18) |
 | `onboarding_completed_at`, `activated_at` | timestamptz | ativação (RN-04) |
-| `terms_version`, `terms_accepted_at` | text, timestamptz | aceite dos termos |
+| `terms_version`, `terms_accepted_at` | text, timestamptz | aceite dos termos (nulos até o aceite, no caso de login Google) |
 | `deleted_at` | timestamptz | exclusão de conta (apagar em 30 dias) |
 
-Trigger `businesses_create_trial` cria a linha em `subscriptions` com 7 dias de trial (RN-01).
+Trigger `on_auth_user_created` (em `auth.users`) cria o negócio a partir do `raw_user_meta_data` do cadastro (`business_name`, `owner_whatsapp`, `terms_version`, `terms_accepted_at`; nome padrão "Meu negócio"). Em seguida, o trigger `businesses_create_trial` cria a linha em `subscriptions` com status `trialing` e 7 dias de trial (RN-01).
 
 ### `whatsapp_connections`
 
@@ -114,7 +114,7 @@ Escrita apenas pelo servidor (service role): o navegador só lê.
 
 ### `subscriptions`
 
-`status` (`trialing`, `active`, `past_due`, `expired`, `canceled`), `plan` (`monthly` = R$ 29, `annual` = R$ 250), `trial_ends_at`, `current_period_end`, `billing_provider`, `provider_customer_id`, `provider_subscription_id`. Escrita apenas pelos webhooks do Stripe e pelo job de trial.
+`status` (`trialing`, `active`, `past_due`, `expired`, `canceled`), `plan` (`monthly` = R$ 29,90, `annual` = R$ 250,00), `trial_ends_at`, `current_period_end`, `billing_provider`, `provider_customer_id`, `provider_subscription_id`. Escrita apenas pelos webhooks do Stripe e pelo job de trial.
 
 ### `csv_imports`
 
@@ -129,7 +129,8 @@ Contadores (`total_rows`, `valid_rows`, `error_rows`, `duplicate_rows`), `errors
 | Função | Uso |
 | --- | --- |
 | `my_business_id()` | negócio do usuário logado; base das policies de RLS |
-| `create_trial_subscription()` | trigger da RN-01 |
+| `handle_new_user()` | trigger de signup em `auth.users`: cria o negócio (RN-01) |
+| `create_trial_subscription()` | trigger da RN-01: cria o trial de 7 dias |
 | `sent_this_month(business_id)` | contagem para o limite mensal (RN-18), no fuso do negócio |
 
 ## RLS
