@@ -127,6 +127,20 @@ const chargeDto = z.object({
   deleted: z.boolean().nullish(),
 });
 const listOf = <T extends z.ZodType>(item: T) => z.object({ data: z.array(item) });
+const pageOf = <T extends z.ZodType>(item: T) => z.object({ hasMore: z.boolean(), data: z.array(item) });
+
+/** Paginação de GET /subscriptions/{id}/payments: 100 por página, no máximo 10 páginas (1.000 cobranças). */
+export const SUBSCRIPTION_CHARGES_PAGE_SIZE = 100;
+export const SUBSCRIPTION_CHARGES_MAX_PAGES = 10;
+
+/** Status normalizado → status do Asaas para o filtro `status` (só os que têm correspondência única). */
+const STATUS_FILTER: Partial<Record<BillingChargeStatus, string>> = {
+  pending: "PENDING",
+  confirmed: "CONFIRMED",
+  received: "RECEIVED",
+  overdue: "OVERDUE",
+  refunded: "REFUNDED",
+};
 const deleteDto = z.object({ id: z.string().min(1), deleted: z.boolean() });
 const errorBody = z.object({ errors: z.array(z.object({ code: z.string() })).min(1) });
 
@@ -351,6 +365,38 @@ export function createAsaasProvider(config: AsaasConfig): BillingProvider {
     },
     findChargeByExternalReference(externalReference) {
       return findOne("/payments", externalReference, chargeDto, toCharge);
+    },
+    // GET /subscriptions/{id}/payments — só cobranças já geradas (o Asaas gera as recorrentes com
+    // antecedência, mas a próxima pode ainda não existir). A resposta é paginada (hasMore); a documentação
+    // do endpoint não lista offset/limit na requisição, então eles seguem a convenção das demais listagens
+    // do Asaas — confirmar no sandbox. Só leitura: falhas são "unavailable", nunca "uncertain".
+    async listSubscriptionCharges(subscriptionId, options = {}) {
+      const id = idPath(subscriptionId);
+      let status: string | undefined;
+      if (options.status !== undefined) {
+        status = STATUS_FILTER[options.status];
+        if (!status) throw new BillingError(`Filtro de status não suportado: ${options.status}.`, "rejected");
+      }
+      const charges: BillingCharge[] = [];
+      for (let page = 0; page < SUBSCRIPTION_CHARGES_MAX_PAGES; page += 1) {
+        const query = new URLSearchParams({
+          offset: String(page * SUBSCRIPTION_CHARGES_PAGE_SIZE),
+          limit: String(SUBSCRIPTION_CHARGES_PAGE_SIZE),
+        });
+        if (status) query.set("status", status);
+        const result = await request("GET", `/subscriptions/${id}/payments?${query}`, pageOf(chargeDto));
+        charges.push(...result.data.map(toCharge));
+        if (!result.hasMore) {
+          return charges.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.id.localeCompare(b.id));
+        }
+        if (result.data.length === 0) {
+          throw new BillingError("Paginação inconsistente do Asaas (hasMore sem itens).", "unavailable");
+        }
+      }
+      throw new BillingError(
+        `Assinatura com mais de ${SUBSCRIPTION_CHARGES_MAX_PAGES * SUBSCRIPTION_CHARGES_PAGE_SIZE} cobranças: listagem interrompida.`,
+        "unavailable",
+      );
     },
   };
 }

@@ -135,4 +135,9 @@ export interface BillingProvider {
   createCharge(input: CreateChargeInput): Promise<BillingCharge>;
   getCharge(id: string): Promise<BillingCharge>;
   findChargeByExternalReference(externalReference: string): Promise<BillingCharge | null>;
+  /**
+   * Cobranças JÁ GERADAS de uma assinatura, ordenadas por vencimento (inclui removidas, com deleted = true).
+   * A próxima cobrança da recorrência pode ainda não existir: quem chama não deve presumir que está na lista.
+   */
+  listSubscriptionCharges(subscriptionId: string, options?: { status?: BillingChargeStatus }): Promise<BillingCharge[]>;
 }
