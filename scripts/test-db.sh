@@ -70,6 +70,14 @@ if [ -f "$ROOT/supabase/tests/plan_changes.sql" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Retenção de cliques (LGPD, 90 dias)
+# ---------------------------------------------------------------------------
+if [ -f "$ROOT/supabase/tests/retention.sql" ]; then
+  echo "== retenção de cliques"
+  $PSQL -f "$ROOT/supabase/tests/retention.sql"
+fi
+
+# ---------------------------------------------------------------------------
 # Envio incerto: send_uncertain só sai com confirmação
 # ---------------------------------------------------------------------------
 if [ -f "$ROOT/supabase/tests/uncertain.sql" ]; then

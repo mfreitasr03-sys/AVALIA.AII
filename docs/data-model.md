@@ -112,6 +112,8 @@ Escrita apenas pelo servidor (service role): o navegador só lê.
 
 `message_id`, `business_id`, `clicked_at`, `user_agent`, `ip_hash` (SHA-256 com `CLICK_IP_HASH_SALT`), `is_bot`. Linhas com mais de 90 dias são apagadas pelo job de limpeza.
 
+Retenção (LGPD): `purge_click_events()` apaga, em lotes, os cliques com mais de 90 dias (prazo fixo); `messages.first_clicked_at` é preservado. Agendado diariamente por pg_cron (`supabase/cron/schedule-cleanup.sql`).
+
 ### `review_snapshots`
 
 1 linha por negócio por dia: `total_reviews`, `rating`. Base do indicador "Avaliações novas" (RN-15).
@@ -261,6 +263,7 @@ View **`billing_events_attention`** (só service role; `security_invoker`): even
 | `retry_plan_change_sync(change_id)` | só service role (C4b-1): nova tentativa manual depois de recusa definitiva |
 | `reopen_plan_change_sync(change_id)` | só service role (C4b-1, manual): reabre a sincronização de pedido `applied/done` após divergência de valor confirmada; recusa com reserva vigente (`locked`); invalida o token anterior; registra a reabertura em `subscription_plan_change_ops` (`kind = 'reopen'`, `outcome = 'reopened'`, alvo e momento; sem identidade de operador) na mesma transação; não altera plano, pagamentos, franquias nem os registros anteriores |
 | `plan_change_quarantine_until(change_id)` | só service role (C4b-1): fim da quarentena (1 hora após a última reversão `uncertain`/`unavailable`); `claim_plan_change_sync` devolve `quarantine` antes disso para pedidos `applied` |
+| `purge_click_events(batch = 10000)` | só service role (LGPD): apaga em lotes os `click_events` com mais de 90 dias; devolve a quantidade apagada |
 | `release_subscription_checkout(row_id, token)` | só service role (C4a): libera a reserva de execução (só com o token vigente) |
 | `mark_checkout_creation(row_id, token, step)` | só service role (C4a): grava o marcador antes de criar cliente/assinatura no provedor; `already_marked` = criação anterior sem confirmação (não criar); `lost` sem o token vigente |
 | `clear_checkout_creation(row_id, step, token = null, confirm_absent = false)` | só service role (C4a): limpa o marcador quando a criação comprovadamente não ocorreu — com token (recusa comprovada na própria execução: HTTP 400 com erros do Asaas, 401/403) ou sem token (conciliação manual: exige `confirm_absent`, marcador com 1 hora ou mais e nenhuma reserva vigente; invalida o token da última reserva) |
