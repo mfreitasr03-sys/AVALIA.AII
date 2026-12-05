@@ -2,7 +2,11 @@ import "server-only";
 // Início da assinatura (C4a). Sem tela: chamado pela ação de servidor da C4b.
 //
 // Passos (cada um retomável; nova tentativa reaproveita a MESMA linha pending e a MESMA referência):
-//   1. begin_subscription_checkout   → linha do histórico (id = externalReference da assinatura) e vencimento
+//   1. begin_subscription_checkout   → linha do histórico (id = externalReference da assinatura), vencimento e
+//                                       reserva de execução (token). Outra execução em curso → in_progress, sem
+//                                       nenhuma chamada ao provedor (evita dois clientes/assinaturas na corrida
+//                                       busca → criação). Vínculos exigem o token (fencing); liberada no fim.
+//                                       A ação que chama precisa terminar antes do prazo da reserva (120 s).
 //   2. cliente no provedor            → reaproveita o gravado; senão procura por business_id; senão cria
 //   3. vínculo do cliente             → gravado antes de criar a assinatura (o processador confere o cliente)
 //   4. assinatura no provedor         → já vinculada? usa. Senão procura pela referência; senão cria
@@ -40,6 +44,8 @@ export type StartSubscriptionResult =
   /** Assinatura criada e vinculada; a primeira cobrança ainda não apareceu no provedor. */
   | { status: "awaiting_charge"; subscriptionRowId: string; dueDate: string }
   | { status: "refused"; reason: "already_subscribed" | "plan_mismatch" | "previous_open" | "provider_conflict" | "unknown_business" | "invalid_payer" }
+  /** Outra execução do mesmo checkout está em andamento: nada foi feito; tentar depois. */
+  | { status: "in_progress" }
   /** Falha temporária ou resultado incerto sem confirmação: tentar de novo (reaproveita o mesmo checkout). */
   | { status: "retry"; step: SubscribeStep; reason: string }
   /** Inconsistência que exige conciliação manual (nada é sobrescrito). */
@@ -67,15 +73,18 @@ export async function startSubscription(
   const payer = payerSchema.safeParse(input.payer);
   if (!payer.success) return { status: "refused", reason: "invalid_payer" };
 
+  let lease: { rowId: string; token: string } | null = null;
   try {
     // 1. linha do histórico
     const { data, error } = await admin.rpc("begin_subscription_checkout", { p_business_id: input.businessId, p_plan: input.plan });
     if (error) throw new StepError("retry", "begin", `begin_subscription_checkout: ${error.code ?? "erro"}`);
     const begin: Begin | undefined = data?.[0];
     if (!begin) throw new StepError("retry", "begin", "begin_subscription_checkout sem resultado");
+    if (begin.status === "in_progress") return { status: "in_progress" };
     if (begin.status !== "ok") return { status: "refused", reason: begin.status };
     const rowId = begin.row_id!;
     const dueDate = begin.first_due_date!;
+    lease = { rowId, token: begin.checkout_token! };
     let billing: BillingProvider;
     try {
       billing = provider();
@@ -89,7 +98,7 @@ export async function startSubscription(
       const customer = await ensureCustomer(billing, input.businessId, payer.data);
       customerId = customer.id;
     }
-    await link(admin, rowId, customerId, null, "link_customer");
+    await link(admin, lease, customerId, null, "link_customer");
 
     // 4-5. assinatura
     let subscriptionId = begin.provider_subscription_id;
@@ -97,7 +106,7 @@ export async function startSubscription(
       const subscription = await ensureSubscription(billing, rowId, customerId, input, dueDate);
       subscriptionId = subscription.id;
     }
-    await link(admin, rowId, customerId, subscriptionId, "link_subscription");
+    await link(admin, lease, customerId, subscriptionId, "link_subscription");
 
     // 6. primeira cobrança (gerada pelo provedor ao criar a assinatura; pode demorar)
     let charges;
@@ -112,6 +121,9 @@ export async function startSubscription(
   } catch (e) {
     if (e instanceof StepError) return { status: e.outcome, step: e.step, reason: e.message };
     throw e;
+  } finally {
+    // Melhor esforço: se falhar, a reserva vence pelo prazo.
+    if (lease) await admin.rpc("release_subscription_checkout", { p_row_id: lease.rowId, p_token: lease.token }).then(() => undefined, () => undefined);
   }
 }
 
@@ -179,13 +191,22 @@ async function find<T>(step: "customer" | "subscription", fn: () => Promise<T | 
   }
 }
 
-async function link(admin: AdminClient, rowId: string, customerId: string, subscriptionId: string | null, step: SubscribeStep) {
+async function link(
+  admin: AdminClient,
+  lease: { rowId: string; token: string },
+  customerId: string,
+  subscriptionId: string | null,
+  step: SubscribeStep,
+) {
   const { data, error } = await admin.rpc("link_billing_subscription", {
-    p_row_id: rowId,
+    p_row_id: lease.rowId,
+    p_token: lease.token,
     p_customer_id: customerId,
     p_subscription_id: subscriptionId,
   });
   if (error) throw new StepError("retry", step, `link_billing_subscription: ${error.code ?? "erro"}`);
+  // Reserva assumida por outra execução (prazo vencido): não grava nada; a outra conclui.
+  if (data === "lost") throw new StepError("retry", step, "reserva do checkout assumida por outra execução");
   if (data !== "linked") throw new StepError("conflict", step, `link_billing_subscription: ${String(data)}`);
 }
 

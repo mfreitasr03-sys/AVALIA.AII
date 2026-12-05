@@ -374,6 +374,8 @@ export type Database = {
           linked_at: Timestamp | null;
           ended_at: Timestamp | null;
           updated_at: Timestamp;
+          checkout_token: string | null;
+          checkout_locked_until: Timestamp | null;
         };
         Insert: never; // só pelas funções begin_subscription_checkout / link_billing_subscription
         Update: never;
@@ -449,19 +451,21 @@ export type Database = {
       };
       requeue_billing_event: { Args: { p_id: number }; Returns: boolean };
       begin_subscription_checkout: {
-        Args: { p_business_id: string; p_plan: "essencial" | "profissional"; p_provider?: string };
+        Args: { p_business_id: string; p_plan: "essencial" | "profissional"; p_provider?: string; p_lease_seconds?: number };
         Returns: {
-          status: "ok" | "already_subscribed" | "plan_mismatch" | "previous_open" | "provider_conflict" | "unknown_business";
+          status: "ok" | "in_progress" | "already_subscribed" | "plan_mismatch" | "previous_open" | "provider_conflict" | "unknown_business";
           row_id: string | null;
           provider_customer_id: string | null;
           provider_subscription_id: string | null;
           first_due_date: string | null;
+          checkout_token: string | null;
         }[];
       };
       link_billing_subscription: {
-        Args: { p_row_id: string; p_customer_id: string; p_subscription_id?: string | null };
-        Returns: "linked" | "conflict" | "not_open";
+        Args: { p_row_id: string; p_token: string; p_customer_id: string; p_subscription_id?: string | null };
+        Returns: "linked" | "conflict" | "not_open" | "lost";
       };
+      release_subscription_checkout: { Args: { p_row_id: string; p_token: string }; Returns: boolean };
       plan_credits: { Args: { p_plan: string }; Returns: number | null };
       apply_payment_event: {
         Args: {

@@ -6,7 +6,7 @@ const { BillingError } = await import("@/lib/billing/types");
 
 type Rpc = (name: string, args: Record<string, unknown>) => { data: unknown; error: { code: string } | null };
 
-const BEGIN_OK = { status: "ok", row_id: "row-1", provider_customer_id: null, provider_subscription_id: null, first_due_date: "2026-12-12" };
+const BEGIN_OK = { status: "ok", row_id: "row-1", provider_customer_id: null, provider_subscription_id: null, first_due_date: "2026-12-12", checkout_token: "tok-1" };
 function fakeAdmin(rpc: Partial<Record<string, Rpc>> = {}) {
   const calls: { name: string; args: Record<string, unknown> }[] = [];
   const admin = {
@@ -16,6 +16,7 @@ function fakeAdmin(rpc: Partial<Record<string, Rpc>> = {}) {
       if (handler) return handler(name, args);
       if (name === "begin_subscription_checkout") return { data: [BEGIN_OK], error: null };
       if (name === "link_billing_subscription") return { data: "linked", error: null };
+      if (name === "release_subscription_checkout") return { data: true, error: null };
       throw new Error(`rpc inesperada ${name}`);
     },
   };
@@ -63,7 +64,9 @@ describe("startSubscription (C4a)", () => {
       ["begin_subscription_checkout", null],
       ["link_billing_subscription", null],
       ["link_billing_subscription", "sub_1"],
+      ["release_subscription_checkout", null],
     ]);
+    expect(calls.filter((c) => c.name !== "begin_subscription_checkout").every((c) => c.args.p_token === "tok-1")).toBe(true);
   });
 
   it("recusa do banco é repassada (already_subscribed, provider_conflict...)", async () => {
@@ -111,5 +114,31 @@ describe("startSubscription (C4a)", () => {
     const err = Object.assign(new Error("ASAAS_API_KEY"), { name: "MissingConfigError" });
     const res = await startSubscription(admin, () => { throw err; }, input);
     expect(res).toMatchObject({ status: "conflict", reason: "ASAAS_API_KEY" });
+  });
+
+  it("outra execução em andamento (in_progress): nenhuma chamada ao provedor nem vínculo", async () => {
+    const { admin, calls } = fakeAdmin({
+      begin_subscription_checkout: () => ({ data: [{ ...BEGIN_OK, status: "in_progress", checkout_token: null }], error: null }),
+    });
+    const provider = fakeProvider();
+    expect(await run(provider, admin)).toEqual({ status: "in_progress" });
+    expect(provider.findCustomerByExternalReference).not.toHaveBeenCalled();
+    expect(provider.createCustomer).not.toHaveBeenCalled();
+    expect(calls.map((c) => c.name)).toEqual(["begin_subscription_checkout"]);
+  });
+
+  it("reserva assumida por outra execução (lost): retry sem seguir para a assinatura; reserva liberada só pelo token", async () => {
+    const { admin, calls } = fakeAdmin({ link_billing_subscription: () => ({ data: "lost", error: null }) });
+    const provider = fakeProvider();
+    expect(await run(provider, admin)).toMatchObject({ status: "retry", step: "link_customer" });
+    expect(provider.createSubscription).not.toHaveBeenCalled();
+    expect(calls.at(-1)).toMatchObject({ name: "release_subscription_checkout", args: { p_row_id: "row-1", p_token: "tok-1" } });
+  });
+
+  it("reserva liberada mesmo em falha; erro ao liberar não muda o resultado", async () => {
+    const { admin, calls } = fakeAdmin({ release_subscription_checkout: () => ({ data: null, error: { code: "08006" } }) });
+    const provider = fakeProvider({ createSubscription: vi.fn(async () => { throw new BillingError("x", "uncertain"); }) });
+    expect(await run(provider, admin)).toMatchObject({ status: "retry", step: "subscription" });
+    expect(calls.at(-1)!.name).toBe("release_subscription_checkout");
   });
 });

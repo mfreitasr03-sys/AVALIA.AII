@@ -143,8 +143,11 @@ chama `recoverBillingEvents` (`lib/billing/recover-events.ts`): lotes de 25 por 
 
 `startSubscription(admin, provider, {businessId, plan, method, payer})` (`lib/billing/subscribe.ts`), sem tela:
 
-1. `begin_subscription_checkout` → linha `pending` em `billing_subscriptions` (nova ou a mesma da tentativa anterior)
-   e vencimento da primeira cobrança: data (America/Sao_Paulo) do fim do trial, ou hoje se o trial acabou.
+1. `begin_subscription_checkout` → linha `pending` em `billing_subscriptions` (nova ou a mesma da tentativa anterior),
+   vencimento da primeira cobrança (data America/Sao_Paulo do fim do trial, ou hoje se o trial acabou) e a **reserva de
+   execução** do checkout (token + prazo de 120 s). Outra execução com a reserva vigente recebe `in_progress` sem chamar o
+   Asaas: só um executor por vez faz busca → criação, então duas chamadas simultâneas não criam dois clientes nem duas
+   assinaturas. Vencido o prazo, a próxima tentativa assume com token novo (e volta a procurar antes de criar).
 2. Cliente: reaproveita `provider_customer_id`; senão procura por `externalReference = business_id`; senão cria.
 3. `link_billing_subscription` grava o cliente (o processador confere o cliente do evento).
 4. Assinatura: procura por `externalReference = id da linha`; senão cria (valor do catálogo `@anota/shared`).
@@ -153,10 +156,13 @@ chama `recoverBillingEvents` (`lib/billing/recover-events.ts`): lotes de 25 por 
    fica pendente (sem vínculo) e é aplicado pelo job da C3d depois do vínculo; quem ativa é o pagamento confirmado.
 6. Link de pagamento da primeira cobrança (`checkout`) ou `awaiting_charge` se ainda não gerada.
 
+- Os vínculos exigem o token da reserva vigente (fencing): uma execução cuja reserva venceu e foi assumida recebe
+  `lost` e não grava nada. A reserva é liberada ao fim (`release_subscription_checkout`); se a liberação falhar, ela
+  vence pelo prazo. A ação que chama (C4b) precisa ter duração máxima menor que o prazo da reserva.
 - Criação incerta (`uncertain`) nunca é repetida às cegas: procura pela referência antes; sem achar → `retry`. A nova
   tentativa reaproveita a mesma linha e a mesma referência, então uma assinatura aceita com resposta perdida é
   encontrada e não duplicada.
-- Resultados: `checkout`, `awaiting_charge`, `refused` (`already_subscribed`, `plan_mismatch`, `previous_open`,
+- Resultados: `checkout`, `awaiting_charge`, `in_progress`, `refused` (`already_subscribed`, `plan_mismatch`, `previous_open`,
   `provider_conflict`, `unknown_business`, `invalid_payer`), `retry` (com o passo) e `conflict`.
 - `method` é obrigatório e sem padrão: a forma de pagamento depende da validação da recorrência automática no Asaas.
 - Multa e juros: o contrato não envia esses campos (decisão: sem multa e juros); confirmar no sandbox que a conta não

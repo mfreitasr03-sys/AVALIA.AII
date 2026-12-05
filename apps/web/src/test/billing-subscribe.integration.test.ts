@@ -214,6 +214,81 @@ describeIfDb("início da assinatura (C4a)", () => {
     expect((await state(biz)).rows).toHaveLength(1);
   });
 
+  it("concorrência: duas execuções simultâneas → uma conclui, a outra recebe in_progress; um cliente e uma assinatura", async () => {
+    const biz = await newBusiness();
+    const results = await Promise.all([subscribe(biz), subscribe(biz)]);
+    expect(results.map((r) => r.status).sort()).toEqual(["checkout", "in_progress"]);
+    const { rows, sub } = await state(biz);
+    expect(rows).toHaveLength(1);
+    expect(asaas.customers.filter((c) => c.externalReference === biz)).toHaveLength(1);
+    expect(asaas.subscriptions.filter((x) => x.externalReference === rows[0]!.id)).toHaveLength(1);
+    expect(sub.provider_subscription_id).toBe(rows[0]!.provider_subscription_id);
+    const [lease] = await sql<{ token: string | null }>("select checkout_token::text as token from billing_subscriptions where id = $1", [rows[0]!.id]);
+    expect(lease!.token).toBeNull(); // liberada ao fim
+    expect((await subscribe(biz)).status).toBe("checkout"); // depois de liberada, nova chamada segue normalmente
+  });
+
+  it("concorrência com criação lenta no Asaas: a segunda execução não chama o provedor enquanto a primeira cria", async () => {
+    const biz = await newBusiness();
+    let releaseCreate!: () => void;
+    const gate = new Promise<void>((resolve) => (releaseCreate = resolve));
+    const orig = globalThis.fetch;
+    let held = false;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (!held && url.origin === ASAAS_ORIGIN && url.pathname === "/v3/subscriptions" && init?.method === "POST") {
+        held = true;
+        await gate; // primeira execução parada no meio da criação
+      }
+      return orig(input, init);
+    }) as typeof fetch;
+    try {
+      const first = subscribe(biz);
+      while (!held) await new Promise((r) => setTimeout(r, 5));
+      const postsBefore = asaas.posts.length;
+      expect(await subscribe(biz)).toEqual({ status: "in_progress" });
+      expect(asaas.posts.length).toBe(postsBefore); // nenhuma busca/criação concorrente
+      releaseCreate();
+      expect((await first).status).toBe("checkout");
+    } finally {
+      globalThis.fetch = orig;
+    }
+    expect(asaas.subscriptions.filter((x) => x.customer === (asaas.customers.find((c) => c.externalReference === biz)!.id))).toHaveLength(1);
+  });
+
+  it("reserva vencida com execução travada: a nova execução assume, encontra pela referência e vincula; a antiga não grava (lost)", async () => {
+    const biz = await newBusiness();
+    let releaseList!: () => void;
+    const gate = new Promise<void>((resolve) => (releaseList = resolve));
+    const orig = globalThis.fetch;
+    let held = false;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      // primeira execução para logo depois de criar a assinatura no Asaas (antes de gravar o vínculo)
+      const res = await orig(input, init);
+      if (!held && url.origin === ASAAS_ORIGIN && url.pathname === "/v3/subscriptions" && init?.method === "POST") {
+        held = true;
+        await gate;
+      }
+      return res;
+    }) as typeof fetch;
+    try {
+      const stale = subscribe(biz);
+      while (!held) await new Promise((r) => setTimeout(r, 5));
+      await sql("update billing_subscriptions set checkout_locked_until = now() - interval '1 second' where business_id = $1 and status <> 'ended'", [biz]);
+      const fresh = await subscribe(biz); // assume a reserva, encontra a assinatura criada pela referência
+      expect(fresh.status).toBe("checkout");
+      releaseList();
+      expect(await stale).toMatchObject({ status: "retry", step: "link_subscription" }); // token antigo: lost
+    } finally {
+      globalThis.fetch = orig;
+    }
+    const { rows, sub } = await state(biz);
+    expect(rows).toHaveLength(1);
+    expect(asaas.subscriptions.filter((x) => x.externalReference === rows[0]!.id)).toHaveLength(1);
+    expect(sub.provider_subscription_id).toBe(rows[0]!.provider_subscription_id);
+  });
+
   it("interrupção: cliente criado e resposta perdida → procura pela referência e segue com o mesmo cliente", async () => {
     const biz = await newBusiness();
     asaas.fault.set("/customers", "lose");

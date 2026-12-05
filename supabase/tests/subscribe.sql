@@ -17,10 +17,12 @@ create function pg_temp.biz(tag text) returns uuid language sql stable as $$ sel
 create function pg_temp.sub(tag text) returns subscriptions language sql stable as $$ select * from subscriptions where business_id = pg_temp.biz($1) $$;
 create function pg_temp.row_of(tag text) returns billing_subscriptions language sql stable as $$
   select * from billing_subscriptions where business_id = pg_temp.biz($1) order by created_at desc limit 1 $$;
-create temp table r (tag text, status text, row_id uuid, customer text, subscription text, due date);
+create temp table r (tag text, status text, row_id uuid, customer text, subscription text, due date, token uuid);
 grant all on r to service_role;
 create function pg_temp.begin(tag text, plan plan_t) returns void language sql as $$
   insert into r select $1, b.* from begin_subscription_checkout(pg_temp.biz($1), $2) b $$;
+create function pg_temp.tok(tag text) returns uuid language sql stable as $$ select (pg_temp.row_of($1)).checkout_token $$;
+create function pg_temp.release(tag text) returns boolean language sql as $$ select release_subscription_checkout((pg_temp.row_of($1)).id, pg_temp.tok($1)) $$;
 create function pg_temp.last(tag text) returns r language sql stable as $$ select * from r where r.tag = $1 order by ctid desc limit 1 $$;
 
 -- ---------------------------------------------------------------- preparação (dono do banco)
@@ -51,6 +53,17 @@ select pg_temp.check('A: pending_plan gravado; trial antigo stripe sem vínculo 
   and (pg_temp.sub('A')).status = 'trialing' and (pg_temp.sub('A')).plan is null);
 select pg_temp.check('A: primeira cobrança vence na data (SP) do fim do trial',
   (pg_temp.last('A')).due = ((pg_temp.sub('A')).trial_ends_at at time zone 'America/Sao_Paulo')::date);
+select pg_temp.check('A: reserva de execução tomada (token e prazo)',
+  (pg_temp.last('A')).token is not null and (pg_temp.last('A')).token = pg_temp.tok('A')
+  and (pg_temp.row_of('A')).checkout_locked_until > now());
+-- ---------------------------------------------------------------- reserva de execução (corrida)
+select pg_temp.begin('A', 'essencial');
+select pg_temp.check('A: execução concorrente com reserva vigente → in_progress, sem token e sem nova linha',
+  (pg_temp.last('A')).status = 'in_progress' and (pg_temp.last('A')).token is null
+  and (select count(*) from billing_subscriptions where business_id = pg_temp.biz('A')) = 1);
+select pg_temp.check('release com token errado → false', not release_subscription_checkout((pg_temp.row_of('A')).id, gen_random_uuid()));
+select pg_temp.check('release com o token vigente → true', pg_temp.release('A'));
+select pg_temp.check('release limpa a reserva', pg_temp.tok('A') is null and (pg_temp.row_of('A')).checkout_locked_until is null);
 select pg_temp.begin('A', 'essencial');
 select pg_temp.check('A: nova tentativa reaproveita a MESMA linha pending',
   (pg_temp.last('A')).status = 'ok' and (pg_temp.last('A')).row_id = (select row_id from r where tag = 'A' order by ctid limit 1)
@@ -58,6 +71,21 @@ select pg_temp.check('A: nova tentativa reaproveita a MESMA linha pending',
 select pg_temp.begin('A', 'profissional');
 select pg_temp.check('A: checkout em aberto com outro plano → plan_mismatch, nada muda',
   (pg_temp.last('A')).status = 'plan_mismatch' and (pg_temp.sub('A')).pending_plan = 'essencial');
+-- Prazo vencido: outra execução assume com token novo; a anterior perde o direito de gravar (fencing)
+create temp table old_tok as select pg_temp.tok('A') as t;
+grant all on old_tok to service_role;
+reset role;
+update billing_subscriptions set checkout_locked_until = now() - interval '1 second' where id = (pg_temp.row_of('A')).id;
+set role service_role;
+select pg_temp.begin('A', 'essencial');
+select pg_temp.check('A: reserva vencida é assumida com token novo',
+  (pg_temp.last('A')).status = 'ok' and pg_temp.tok('A') <> (select t from old_tok));
+select link_billing_subscription((pg_temp.row_of('A')).id, (select t from old_tok), 'cus_A') as res \gset l0_
+select pg_temp.check('A: vínculo com token antigo → lost, nada gravado', :'l0_res' = 'lost' and (pg_temp.row_of('A')).provider_customer_id is null);
+select pg_temp.check('release com token antigo → false, reserva nova intacta',
+  not release_subscription_checkout((pg_temp.row_of('A')).id, (select t from old_tok)) and pg_temp.tok('A') is not null);
+select pg_temp.expect_error('vínculo sem token', $q$select link_billing_subscription((pg_temp.row_of('A')).id, null, 'cus_A')$q$, '22023');
+select pg_temp.expect_error('prazo da reserva inválido', $q$select * from begin_subscription_checkout(pg_temp.biz('B'), 'essencial', 'asaas', 5)$q$, '22023');
 
 select pg_temp.begin('B', 'profissional');
 select pg_temp.check('B: trial vencido → vence hoje (SP)',
@@ -74,28 +102,29 @@ select pg_temp.expect_error('plano fora de venda', $q$select * from begin_subscr
 
 -- ================================================================ link_billing_subscription
 -- (chamada e conferência em comandos separados: um comando não vê o efeito da própria chamada)
-select link_billing_subscription((pg_temp.row_of('A')).id, 'cus_A') as res \gset l1_
+select link_billing_subscription((pg_temp.row_of('A')).id, pg_temp.tok('A'), 'cus_A') as res \gset l1_
 select pg_temp.check('A: vínculo do cliente → linked; linha continua pending',
   :'l1_res' = 'linked' and (pg_temp.row_of('A')).status = 'pending' and (pg_temp.row_of('A')).provider_customer_id = 'cus_A');
 select pg_temp.check('A: cliente gravado em subscriptions antes da assinatura', (pg_temp.sub('A')).provider_customer_id = 'cus_A');
-select pg_temp.check('A: mesmo vínculo de novo → linked (idempotente)', link_billing_subscription((pg_temp.row_of('A')).id, 'cus_A') = 'linked');
-select link_billing_subscription((pg_temp.row_of('A')).id, 'cus_OUTRO') as res \gset l2_
+select pg_temp.check('A: mesmo vínculo de novo → linked (idempotente)', link_billing_subscription((pg_temp.row_of('A')).id, pg_temp.tok('A'), 'cus_A') = 'linked');
+select link_billing_subscription((pg_temp.row_of('A')).id, pg_temp.tok('A'), 'cus_OUTRO') as res \gset l2_
 select pg_temp.check('A: outro cliente → conflict, nada alterado', :'l2_res' = 'conflict' and (pg_temp.sub('A')).provider_customer_id = 'cus_A');
-select link_billing_subscription((pg_temp.row_of('B')).id, 'cus_A') as res \gset l3_
+select link_billing_subscription((pg_temp.row_of('B')).id, pg_temp.tok('B'), 'cus_A') as res \gset l3_
 select pg_temp.check('B: cliente de outro negócio → conflict', :'l3_res' = 'conflict' and (pg_temp.row_of('B')).provider_customer_id is null);
-select link_billing_subscription((pg_temp.row_of('A')).id, 'cus_A', 'sub_A1') as res \gset l4_
+select link_billing_subscription((pg_temp.row_of('A')).id, pg_temp.tok('A'), 'cus_A', 'sub_A1') as res \gset l4_
 select pg_temp.check('A: vínculo da assinatura → linha active, linked_at, subscriptions aponta para ela',
   :'l4_res' = 'linked' and (pg_temp.row_of('A')).status = 'active' and (pg_temp.row_of('A')).linked_at is not null
   and (pg_temp.sub('A')).provider_subscription_id = 'sub_A1');
 select pg_temp.check('A: vínculo não muda status nem plano da assinatura (quem ativa é o pagamento)',
   (pg_temp.sub('A')).status = 'trialing' and (pg_temp.sub('A')).plan is null);
-select link_billing_subscription((pg_temp.row_of('A')).id, 'cus_A', 'sub_A2') as res \gset l5_
+select link_billing_subscription((pg_temp.row_of('A')).id, pg_temp.tok('A'), 'cus_A', 'sub_A2') as res \gset l5_
 select pg_temp.check('A: outra assinatura para a mesma linha → conflict', :'l5_res' = 'conflict' and (pg_temp.sub('A')).provider_subscription_id = 'sub_A1');
+select pg_temp.release('A');
 select pg_temp.begin('A', 'essencial');
 select pg_temp.check('A: checkout retomado após o vínculo devolve os ids gravados (não cria de novo)',
   (pg_temp.last('A')).status = 'ok' and (pg_temp.last('A')).customer = 'cus_A' and (pg_temp.last('A')).subscription = 'sub_A1');
-select pg_temp.check('linha inexistente → not_open', link_billing_subscription(gen_random_uuid(), 'cus_X') = 'not_open');
-select pg_temp.expect_error('cliente vazio', $q$select link_billing_subscription((pg_temp.row_of('A')).id, ' ')$q$, '22023');
+select pg_temp.check('linha inexistente → not_open', link_billing_subscription(gen_random_uuid(), gen_random_uuid(), 'cus_X') = 'not_open');
+select pg_temp.expect_error('cliente vazio', $q$select link_billing_subscription((pg_temp.row_of('A')).id, pg_temp.tok('A'), ' ')$q$, '22023');
 reset role;
 
 -- ---------------------------------------------------------------- histórico preservado
@@ -107,13 +136,13 @@ select pg_temp.expect_error('segunda linha em aberto no mesmo negócio',
 -- Encerrada (C4d fará isso): a linha fica no histórico e outra pode abrir
 update billing_subscriptions set status = 'ended', ended_at = now() where id = (pg_temp.row_of('A')).id;
 select pg_temp.check('encerrada mantém os ids', (select provider_subscription_id from billing_subscriptions where business_id = pg_temp.biz('A') and status = 'ended') = 'sub_A1');
-select pg_temp.check('linha encerrada não aceita vínculo', link_billing_subscription((pg_temp.row_of('A')).id, 'cus_A', 'sub_A1') = 'not_open');
+select pg_temp.check('linha encerrada não aceita vínculo', link_billing_subscription((pg_temp.row_of('A')).id, pg_temp.tok('A'), 'cus_A', 'sub_A1') = 'not_open');
 set role service_role;
 select pg_temp.expect_error('service_role não apaga histórico', $q$delete from billing_subscriptions$q$, '42501');
 reset role;
 
 -- previous_open: assinatura encerrada no status, mas linha ainda em aberto (reassinatura é da C4d)
-select link_billing_subscription((pg_temp.row_of('B')).id, 'cus_B', 'sub_B1');
+select link_billing_subscription((pg_temp.row_of('B')).id, pg_temp.tok('B'), 'cus_B', 'sub_B1');
 update subscriptions set status = 'canceled' where business_id = pg_temp.biz('B');
 set role service_role;
 select pg_temp.begin('B', 'profissional');
@@ -124,7 +153,8 @@ reset role;
 set role authenticated;
 set request.jwt.claim.sub = '00000000-0000-0000-0000-0000000004a1';
 select pg_temp.expect_error('dono inicia checkout direto', $q$select * from begin_subscription_checkout(pg_temp.biz('A'), 'essencial')$q$, '42501');
-select pg_temp.expect_error('dono grava vínculo', $q$select link_billing_subscription(gen_random_uuid(), 'cus')$q$, '42501');
+select pg_temp.expect_error('dono libera reserva', $q$select release_subscription_checkout(gen_random_uuid(), gen_random_uuid())$q$, '42501');
+select pg_temp.expect_error('dono grava vínculo', $q$select link_billing_subscription(gen_random_uuid(), gen_random_uuid(), 'cus')$q$, '42501');
 select pg_temp.expect_error('dono lê histórico', $q$select * from billing_subscriptions$q$, '42501');
 select pg_temp.expect_error('dono consulta elegibilidade', $q$select subscription_plan_eligible(s) from subscriptions s$q$, '42501');
 reset role;

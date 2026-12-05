@@ -4,9 +4,15 @@
 --    da linha (uuid gerado aqui) é o externalReference da assinatura no Asaas, constante durante todo o
 --    checkout (reconciliação de criação incerta). Nunca apagada; ids do provedor nunca sobrescritos.
 --    subscriptions continua apontando só para a assinatura vigente (webhook/processador da C3 inalterados).
--- 2. begin_subscription_checkout: abre (ou reaproveita) a linha pending, grava pending_plan e o provedor.
+-- 2. begin_subscription_checkout: abre (ou reaproveita) a linha pending, grava pending_plan e o provedor, e
+--    toma a RESERVA DE EXECUÇÃO do checkout (prazo + token). Execução concorrente recebe 'in_progress' e não
+--    chama o provedor: só um executor por vez procura/cria cliente e assinatura (o Asaas não é idempotente
+--    por externalReference). Vencido o prazo, outra tentativa assume com token novo e volta a procurar antes
+--    de criar (resposta perdida continua recuperável).
 -- 3. link_billing_subscription: grava cliente e assinatura do provedor na linha e em subscriptions, ANTES
---    de qualquer evento poder ser processado (evento que chega antes fica pendente: fila C3d).
+--    de qualquer evento poder ser processado (evento que chega antes fica pendente: fila C3d). Exige o token
+--    da reserva vigente (fencing): executor cuja reserva foi assumida por outro recebe 'lost'.
+--    release_subscription_checkout libera a reserva ao fim da execução.
 -- 4. Elegibilidade de crédito por tipo (credit_grant_eligible), usada por reserve_credit e available_credits:
 --      trial              → só enquanto o trial vale e nenhuma franquia paga começou (não acumula)
 --      plan_cycle         → assinatura active, ou past_due dentro da tolerância
@@ -27,6 +33,8 @@ create table billing_subscriptions (
   created_at timestamptz not null default now(),
   linked_at timestamptz,
   ended_at timestamptz,
+  checkout_token uuid,                 -- reserva de execução do checkout (fencing)
+  checkout_locked_until timestamptz,
   updated_at timestamptz not null default now(),
   unique (provider, provider_subscription_id),
   check ((status = 'pending') = (provider_subscription_id is null)),
@@ -63,15 +71,16 @@ revoke all on function billing_subscriptions_guard() from public, anon, authenti
 -- 2. Início do checkout
 -- ============================================================
 -- Resultado (status):
---   ok                       linha pending/active devolvida (nova ou reaproveitada)
+--   ok                       linha pending/active devolvida (nova ou reaproveitada), com a reserva (checkout_token)
+--   in_progress              outra execução do checkout detém a reserva vigente (tentar depois)
 --   already_subscribed       assinatura vigente (active/past_due) — troca de plano é outra etapa (C4c)
 --   plan_mismatch            checkout em aberto com outro plano (reaproveitar exige o mesmo plano)
 --   previous_open            assinatura anterior ainda em aberto com status encerrado (reassinatura: C4d)
 --   provider_conflict        vínculo com outro provedor (migração manual)
 --   unknown_business         negócio inexistente ou excluído
 -- first_due_date: data civil (America/Sao_Paulo) do fim do trial, ou hoje se o trial já acabou.
-create function begin_subscription_checkout(p_business_id uuid, p_plan plan_t, p_provider text default 'asaas')
-  returns table (status text, row_id uuid, provider_customer_id text, provider_subscription_id text, first_due_date date)
+create function begin_subscription_checkout(p_business_id uuid, p_plan plan_t, p_provider text default 'asaas', p_lease_seconds int default 120)
+  returns table (status text, row_id uuid, provider_customer_id text, provider_subscription_id text, first_due_date date, checkout_token uuid)
   language plpgsql security definer set search_path = public as $$
 declare
   s subscriptions;
@@ -85,6 +94,9 @@ begin
   if coalesce(btrim(p_provider), '') = '' then
     raise exception 'p_provider é obrigatório' using errcode = '22023';
   end if;
+  if p_lease_seconds is null or p_lease_seconds < 10 or p_lease_seconds > 3600 then
+    raise exception 'p_lease_seconds deve estar entre 10 e 3600' using errcode = '22023';
+  end if;
 
   -- Mesmo lock de apply_payment_event e reserve_credit: serializa por negócio.
   select sub.* into s
@@ -92,29 +104,33 @@ begin
    where sub.business_id = p_business_id and b.deleted_at is null
      for update of sub;
   if not found then
-    return query select 'unknown_business'::text, null::uuid, null::text, null::text, null::date;
+    return query select 'unknown_business'::text, null::uuid, null::text, null::text, null::date, null::uuid;
     return;
   end if;
 
   -- Trial antigo com outro provedor padrão (ex.: 'stripe') e sem vínculo: passa a ser Asaas.
   -- Com vínculo de outro provedor: recusa (sem UPDATE em massa, sem sobrescrever).
   if s.billing_provider <> p_provider and (s.provider_customer_id is not null or s.provider_subscription_id is not null) then
-    return query select 'provider_conflict'::text, null::uuid, null::text, null::text, null::date;
+    return query select 'provider_conflict'::text, null::uuid, null::text, null::text, null::date, null::uuid;
     return;
   end if;
 
-  select * into open_row from billing_subscriptions bs where bs.business_id = p_business_id and bs.status <> 'ended';
+  select * into open_row from billing_subscriptions bs where bs.business_id = p_business_id and bs.status <> 'ended' for update;
 
   if s.status in ('active', 'past_due') then
-    return query select 'already_subscribed'::text, open_row.id, open_row.provider_customer_id, open_row.provider_subscription_id, null::date;
+    return query select 'already_subscribed'::text, open_row.id, open_row.provider_customer_id, open_row.provider_subscription_id, null::date, null::uuid;
     return;
   end if;
   if open_row.id is not null and s.status in ('canceled', 'expired') then
-    return query select 'previous_open'::text, open_row.id, null::text, null::text, null::date;
+    return query select 'previous_open'::text, open_row.id, null::text, null::text, null::date, null::uuid;
     return;
   end if;
   if open_row.id is not null and open_row.plan <> p_plan then
-    return query select 'plan_mismatch'::text, open_row.id, null::text, null::text, null::date;
+    return query select 'plan_mismatch'::text, open_row.id, null::text, null::text, null::date, null::uuid;
+    return;
+  end if;
+  if open_row.id is not null and open_row.checkout_locked_until > now() then
+    return query select 'in_progress'::text, open_row.id, null::text, null::text, null::date, null::uuid;
     return;
   end if;
 
@@ -127,6 +143,12 @@ begin
     values (p_business_id, p_provider, p_plan, s.provider_customer_id)
     returning * into open_row;
   end if;
+  -- Reserva de execução: token novo a cada tomada (invalida o de qualquer execução anterior).
+  update billing_subscriptions
+     set checkout_token = gen_random_uuid(),
+         checkout_locked_until = now() + make_interval(secs => p_lease_seconds)
+   where id = open_row.id
+  returning * into open_row;
 
   update subscriptions
      set pending_plan = p_plan,
@@ -135,7 +157,7 @@ begin
    where business_id = p_business_id;
 
   return query select 'ok'::text, open_row.id, coalesce(open_row.provider_customer_id, s.provider_customer_id),
-                      open_row.provider_subscription_id, due;
+                      open_row.provider_subscription_id, due, open_row.checkout_token;
 end;
 $$;
 
@@ -145,14 +167,17 @@ $$;
 -- Grava o cliente (e, quando criada, a assinatura) na linha e em subscriptions. Idempotente para os mesmos
 -- valores; valor diferente do já gravado → 'conflict' (nada alterado). Não muda status nem plano da
 -- assinatura: quem ativa é o pagamento confirmado (apply_payment_event).
--- Resultado: linked | conflict | not_open (linha inexistente ou encerrada)
-create function link_billing_subscription(p_row_id uuid, p_customer_id text, p_subscription_id text default null)
+-- Resultado: linked | conflict | not_open (linha inexistente ou encerrada) | lost (token não é o da reserva vigente)
+create function link_billing_subscription(p_row_id uuid, p_token uuid, p_customer_id text, p_subscription_id text default null)
   returns text
   language plpgsql security definer set search_path = public as $$
 declare
   r billing_subscriptions;
   s subscriptions;
 begin
+  if p_token is null then
+    raise exception 'p_token é obrigatório' using errcode = '22023';
+  end if;
   if coalesce(btrim(p_customer_id), '') = '' or (p_subscription_id is not null and btrim(p_subscription_id) = '') then
     raise exception 'ids do provedor inválidos' using errcode = '22023';
   end if;
@@ -162,6 +187,7 @@ begin
   select * into s from subscriptions where business_id = r.business_id for update;
   select * into r from billing_subscriptions where id = p_row_id for update;
   if r.status = 'ended' then return 'not_open'; end if;
+  if r.checkout_token is distinct from p_token then return 'lost'; end if;
 
   if (r.provider_customer_id is not null and r.provider_customer_id <> p_customer_id)
      or (s.provider_customer_id is not null and s.provider_customer_id <> p_customer_id)
@@ -192,10 +218,24 @@ begin
 end;
 $$;
 
-revoke all on function begin_subscription_checkout(uuid, plan_t, text) from public, anon, authenticated;
-revoke all on function link_billing_subscription(uuid, text, text) from public, anon, authenticated;
-grant execute on function begin_subscription_checkout(uuid, plan_t, text) to service_role;
-grant execute on function link_billing_subscription(uuid, text, text) to service_role;
+-- Libera a reserva ao fim da execução (só o dono do token vigente). Sem liberar, ela vence pelo prazo.
+create function release_subscription_checkout(p_row_id uuid, p_token uuid)
+  returns boolean
+  language plpgsql security definer set search_path = public as $$
+begin
+  update billing_subscriptions
+     set checkout_token = null, checkout_locked_until = null
+   where id = p_row_id and checkout_token = p_token;
+  return found;
+end;
+$$;
+
+revoke all on function begin_subscription_checkout(uuid, plan_t, text, int) from public, anon, authenticated;
+revoke all on function link_billing_subscription(uuid, uuid, text, text) from public, anon, authenticated;
+revoke all on function release_subscription_checkout(uuid, uuid) from public, anon, authenticated;
+grant execute on function begin_subscription_checkout(uuid, plan_t, text, int) to service_role;
+grant execute on function link_billing_subscription(uuid, uuid, text, text) to service_role;
+grant execute on function release_subscription_checkout(uuid, uuid) to service_role;
 
 -- ============================================================
 -- 4. Elegibilidade por tipo de crédito
