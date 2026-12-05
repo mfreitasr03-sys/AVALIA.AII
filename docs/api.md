@@ -99,7 +99,9 @@ Em `src/app/(app)/clientes/actions.ts`:
 
 ## Webhooks
 
-Todo webhook: valida a assinatura/segredo, grava em `webhook_events` (`provider` + `external_id` únicos) e só então processa. Evento repetido responde `200` sem reprocessar.
+Todo webhook: valida a assinatura/segredo, grava em `webhook_events` (`provider` + `external_id` únicos) e só então processa. Evento repetido **já processado** responde `200` sem reprocessar; evento repetido cuja tentativa anterior falhou (`processed_at` nulo) é reprocessado, para que a reentrega do provedor não perca o efeito (ex.: um opt-out).
+
+Z-API (LGPD): o `payload` gravado é só um registro mínimo de metadados, nunca o corpo recebido. Mensagens recebidas que não são pedido de descadastro (conversas comuns, mensagens do próprio negócio, grupos) respondem `200 {ignored:true}` e não são gravadas nem processadas. Para o SAIR grava-se `{instanceId, messageId, command: "opt_out", momment}`, sem texto nem telefone; para status, `{instanceId, status, ids, momment}`; para conexão/desconexão, `{instanceId, connected | error, momment}`. Erros registrados em `webhook_events.error` e nos logs não contêm telefone nem texto.
 
 | Rota | Origem | Eventos | Efeito |
 | --- | --- | --- | --- |

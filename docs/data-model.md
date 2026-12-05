@@ -124,7 +124,7 @@ Contadores (`total_rows`, `valid_rows`, `error_rows`, `duplicate_rows`), `errors
 
 ### `webhook_events`
 
-`provider` + `external_id` únicos garantem idempotência: o handler grava o evento primeiro e ignora repetições.
+`provider` + `external_id` únicos garantem idempotência: o handler grava o evento primeiro e ignora repetições já processadas (`processed_at` preenchido); se a tentativa anterior falhou, a reentrega reprocessa. `payload` guarda só metadados mínimos (ids, tipo, status, comando), nunca o texto ou o telefone de mensagens recebidas — conversas comuns não geram linha. `error` guarda só o motivo técnico, sem dado pessoal.
 
 ## Funções
 
