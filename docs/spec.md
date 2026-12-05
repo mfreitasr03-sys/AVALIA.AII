@@ -36,12 +36,12 @@ O caminho crítico é: cadastro → onboarding de 4 passos → primeiro envio de
 
 ### 2.1 Jornada do primeiro acesso
 
-1. Dono cria conta (e-mail + senha ou Google). Trial de 7 dias começa na hora, sem cartão.
-2. **Passo 1 — Seu negócio:** nome, segmento, cidade. Segmento define o template sugerido.
-3. **Passo 2 — Seu Google:** busca o estabelecimento (Places API) ou cola o link. Sistema gera o link direto de avaliação.
-4. **Passo 3 — Seu WhatsApp:** escaneia o QR code com o WhatsApp do negócio.
-5. **Passo 4 — Sua mensagem:** escolhe um dos 3 templates, vê a prévia, ajusta o tempo de espera.
-6. **Teste:** envia a mensagem para o próprio celular. Ativação registrada.
+1. Dono cria conta (e-mail + senha). O trigger de signup cria o negócio ("Meu negócio") e o trial de 7 dias, sem cartão.
+2. **Passo 1 — Seu negócio:** nome, tipo (salão, barbearia ou clínica) e telefone. O tipo define o template sugerido.
+3. **Passo 2 — Seu Google:** cola o link do perfil no Google. Se o link trouxer o `place_id`, o sistema gera o link direto de avaliação.
+4. **Passo 3 — Sua mensagem:** texto pré-preenchido com o template do tipo, editável, com prévia.
+5. **Passo 4 — Seu WhatsApp:** informa o ID da instância e o token da Z-API, ou escolhe "Configurar depois".
+6. Onboarding concluído: grava `onboarding_completed_at` e abre o painel. (Envio de teste e ativação — RN-04 — entram junto com o disparo Z-API.)
 7. Painel abre com o checklist "Pronto para rodar" e o atalho "Registrar atendimento".
 8. No dia a dia: dono registra atendimentos (manual ou CSV no fim do dia). Envios saem sozinhos.
 9. Dia 5 e dia 7 do trial: aviso no painel e por e-mail para assinar. Sem assinatura, envios pausam; dados ficam guardados.
@@ -51,7 +51,7 @@ O caminho crítico é: cadastro → onboarding de 4 passos → primeiro envio de
 | Código | Tela | Rota | Acesso |
 | --- | --- | --- | --- |
 | T01 | Login / Cadastro | `/login`, `/cadastro` | Público |
-| T02 | Onboarding (4 passos + teste) | `/comecar` | Logado, onboarding pendente |
+| T02 | Onboarding (4 passos) | `/onboarding` | Logado, onboarding pendente |
 | T03 | Painel | `/dashboard` | Logado |
 | T04 | Clientes e atendimentos (lista, novo, importar CSV) | `/clientes` | Logado |
 | T05 | Mensagem (template e tempo de envio) | `/configuracoes/mensagem` | Logado |
@@ -78,46 +78,42 @@ Navegação no celular: barra inferior com Painel, Clientes, botão central "+" 
 - Esqueci a senha: link mágico por e-mail.
 - **RN-01:** criar conta cria `businesses` + `subscriptions` com status `trialing` e `trial_ends_at` = agora + 7 dias.
 
-### T02 — Onboarding
+### T02 — Onboarding (`/onboarding`)
 
-Barra de progresso de 4 passos. Cada passo salva ao avançar; o dono pode sair e voltar no mesmo ponto.
+Barra de progresso de 4 passos. Cada passo grava ao avançar (`businesses.onboarding_step` = último passo concluído), então o dono pode sair e voltar no mesmo ponto. `?passo=N` reabre um passo já liberado; nunca deixa abrir ou salvar um passo cujos anteriores não foram concluídos (checado na tela e na server action). Todas as gravações em `businesses` são **UPDATE**: o negócio já existe desde o signup e o usuário não tem permissão de INSERT na tabela.
 
-**Passo 1 — Seu negócio**
+Regras de acesso: sem sessão → `/login?next=...`; onboarding pendente → qualquer acesso ao painel volta para `/onboarding`; onboarding concluído → `/onboarding` leva ao `/dashboard`.
+
+**Passo 1 — Seu negócio** (obrigatório)
 
 | Campo | Tipo | Obrigatório | Validação |
 | --- | --- | --- | --- |
-| Nome do negócio | texto | sim | 2–60 caracteres; vira `{nome_negocio}` |
-| Segmento | seleção | sim | Salão de beleza, Barbearia, Clínica de estética, Odontologia, Outro |
-| Cidade / UF | texto + seleção | sim | usado na busca do Google |
-| Telefone do negócio | telefone | não | E.164 |
+| Nome do negócio | texto | sim | 2–60 caracteres; vira `{nome_negocio}`. "Meu negócio" (padrão do signup) não aparece pré-preenchido |
+| Tipo | rádio | sim | `salao` (Salão de beleza), `barbearia` (Barbearia), `estetica` (Clínica — estética ou odontologia) |
+| Telefone do negócio | telefone | sim | DDD + número, normalizado para E.164 |
 
-**Passo 2 — Seu Google**
+**Passo 2 — Seu Google** (obrigatório)
 
-- Busca "Nome do seu negócio no Google" com autocomplete (Places API Text Search). Mostra nome, endereço, nota e nº de avaliações. Dono escolhe um.
-- Alternativa "Colar link": aceita link do Google Maps ou link de avaliação. O sistema tenta extrair o `place_id`; se não conseguir, guarda o link como está (RN-02).
-- Saída: `google_place_id`, `review_url` = `https://search.google.com/local/writereview?placeid={place_id}` e o primeiro `review_snapshot`.
-- Botão "Testar link" abre a tela de avaliação em nova aba.
+- Campo "Link do seu perfil no Google", com instrução de onde copiar (Compartilhar no Maps ou Pedir avaliações no Perfil da Empresa).
+- Aceita só `https` em `google.com`, `google.com.br` (e subdomínios), `g.page`, `maps.app.goo.gl`, `goo.gl` e `g.co`.
+- Com `placeid` no link: grava `google_place_id` e `review_url` = `https://search.google.com/local/writereview?placeid={place_id}`. Sem ele: grava o link como veio em `review_url` (RN-02).
 - **RN-02:** sem `place_id`, "Avaliações novas" no painel funciona só por marcação manual, com aviso explicando o motivo.
-- Atalho "Ainda não tenho perfil no Google": abre guia curto de criação e permite pular o passo. Envios ficam bloqueados até existir um `review_url`.
+- Próximo incremento: busca do perfil pela Places API, botão "Testar link" e primeiro `review_snapshot`.
 
-**Passo 3 — Seu WhatsApp**
+**Passo 3 — Sua mensagem** (obrigatório)
 
-- QR code gerado pela Z-API, com instrução em 3 passos (WhatsApp → Aparelhos conectados → Conectar aparelho). O QR se renova a cada ~30 s.
-- Status ao vivo: Aguardando leitura → Conectado (mostra o número) → Desconectado.
-- Aviso visível: "Recomendamos usar o WhatsApp Business do seu negócio."
+- Textarea pré-preenchida com o template próprio do negócio, se existir, ou com o preset global do tipo escolhido no passo 1 (ver `templates-whatsapp.md`).
+- Validação: contém `{link_avaliacao}`, de 20 a 600 caracteres. Contador de caracteres ao vivo.
+- Prévia em balão de WhatsApp com "Ana", o nome real do negócio, link de exemplo e o rodapé de descadastro.
+- Grava uma cópia em `templates` com `business_id` do negócio e `is_active = true` (atualiza a existente ao refazer o passo).
+
+**Passo 4 — Seu WhatsApp** (opcional)
+
+- "Conectar e concluir": ID da instância e token da Z-API (letras, números, `_` e `-`; 8–64 e 8–255 caracteres). Grava via função `connect_whatsapp`: o token vai para o Supabase Vault e `whatsapp_connections` fica com `status = 'pending_qr'` até a verificação da conexão.
+- "Configurar depois": conclui o onboarding sem WhatsApp. Aviso: sem WhatsApp conectado, nenhuma mensagem é enviada.
 - **RN-03:** sem WhatsApp conectado, mensagens vencidas ficam `waiting_connection` e o dono recebe alerta por e-mail.
-
-**Passo 4 — Sua mensagem**
-
-- Três cards de template (Salão, Barbearia, Clínica — ver `templates-whatsapp.md`); o do segmento escolhido vem selecionado.
-- Prévia em balão de WhatsApp com dados fictícios ("Ana", nome real do negócio, link encurtado).
-- Tempo de espera: 1h, 2h (padrão), 4h, 24h ou personalizado (1h a 48h).
-
-**Envio de teste**
-
-- Campos: nome e WhatsApp, pré-preenchidos com os do dono.
-- "Enviar teste agora" dispara na hora, ignora janela e limite mensal, marca `is_test = true` e não conta nas métricas.
-- **RN-04:** o primeiro envio de teste bem-sucedido grava `businesses.activated_at`.
+- Os dois botões gravam `onboarding_step = 4` e `onboarding_completed_at` e levam ao `/dashboard`.
+- Próximo incremento: conexão por QR code via conta integradora, status ao vivo, envio de teste e **RN-04** (o primeiro envio de teste bem-sucedido grava `businesses.activated_at`).
 
 ### T03 — Painel
 
