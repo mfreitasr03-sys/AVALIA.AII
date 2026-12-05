@@ -201,10 +201,13 @@ Livro só de inclusão (sem UPDATE/DELETE para nenhum papel da API). `entry_type
 | `reconcile_reason` | obrigatório para `reconcile_*` / `rejected_*` (padrão: o próprio resultado); sem dado pessoal |
 | `resolved_at` | conciliação concluída por ação humana; só permitido em `reconcile_*` / `rejected_*` já processados (tentar nunca resolve) |
 | `locked_until` | prazo da reserva: depois dele, outro processador pode retomar o evento |
+| `lock_token` | token da reserva vigente (fencing), gerado a cada reserva; só quem o tem conclui ou registra falha |
 
 Estados (derivados): **concluído** (`processed_at` + `applied`/`duplicate`/`ignored_stale`); **pendente de conciliação** (`processed_at` + `reconcile_*`/`rejected_*`, sem `resolved_at`); **falha recuperável** (sem `processed_at`, `attempts` abaixo do limite, `error` com o último motivo); **esgotado** (sem `processed_at`, `attempts` no limite: não é mais reservado).
 
 Índices parciais: pendentes por provedor e ordem de chegada (`processed_at is null`); conciliações em aberto.
+
+**Fencing:** se a reserva de A expira e B reserva o mesmo evento, o token de A deixa de valer: A não conclui, não registra falha e não libera a reserva de B. Reserva expirada e ainda não retomada continua podendo ser concluída pelo próprio dono.
 
 View **`billing_events_attention`** (só service role; `security_invoker`): eventos financeiros que exigem atenção — `attention` = `reconciliation`, `retrying` ou `exhausted` — com `payment_id`, resultado, motivo, erro técnico e tentativas. Sem `payload` e sem dados pessoais. Eventos da Z-API ficam fora.
 
@@ -226,8 +229,8 @@ View **`billing_events_attention`** (só service role; `security_invoker`): even
 | `plan_credits(plan)` | só service role: créditos por ciclo (`essencial` 20, `profissional` 50, `trial` 10; planos antigos: nulo). Fonte única no banco; teste de integração compara com `@anota/shared` |
 | `plan_offer(plan)` | só service role: créditos, preço e pacote dos planos vendáveis (planos antigos não retornam linha) |
 | `claim_billing_events(limit, provider = 'asaas', lease_seconds = 120)` | só service role: reserva atômica de eventos pendentes (`FOR UPDATE SKIP LOCKED`, condições revalidadas na linha travada), incrementa `attempts` e define `locked_until`; ignora esgotados e reservas vigentes |
-| `finish_billing_event(id, result, reconcile_reason)` | só service role: conclui com o resultado; idempotente (false se já concluído); nunca marca como resolvido |
-| `fail_billing_event(id, error)` | só service role: falha recuperável — mantém pendente, libera a reserva, guarda o motivo técnico (até 500 caracteres) |
+| `finish_billing_event(id, lock_token, result, reconcile_reason)` | só service role: conclui com o resultado, só com o token da reserva vigente; false se já concluído ou se a reserva passou a outro processador; nunca marca como resolvido |
+| `fail_billing_event(id, lock_token, error)` | só service role: falha recuperável, só com o token da reserva vigente — mantém pendente, libera a reserva, guarda o motivo técnico (até 500 caracteres) |
 | `apply_payment_event(...)` | só service role: aplica evento de pagamento normalizado, com ciclo por datas civis de vencimento (ver `payments`) |
 | `sp_midnight(date)`, `sp_month_index(timestamptz)` | só service role: meia-noite e mês civil em `America/Sao_Paulo`, independentes do TimeZone da sessão |
 | `credit_grant_init()` / `credit_grant_open_ledger()` | triggers de `credit_grants`: saldo inicial e lançamento `grant` |

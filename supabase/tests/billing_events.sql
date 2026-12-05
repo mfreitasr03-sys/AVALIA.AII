@@ -36,26 +36,28 @@ select pg_temp.expect_error('limite fora da faixa', 'select * from claim_billing
 
 -- ---------------------------------------------------------------- resultados
 -- (cada ação e sua verificação em instruções separadas: leituras usam o snapshot do início da instrução)
-select pg_temp.check('conclui com applied', finish_billing_event((pg_temp.ev('evt_q1')).id, 'applied'));
-select pg_temp.check('concluído: processed_at e result; sem erro, sem reserva, sem conciliação',
+create temp table q1_token as select lock_token from webhook_events where provider = 'asaas' and external_id = 'evt_q1';
+select pg_temp.check('conclui com applied', finish_billing_event((pg_temp.ev('evt_q1')).id, (select lock_token from q1_token), 'applied'));
+select pg_temp.check('concluído: processed_at e result; sem erro, sem reserva, sem token, sem conciliação',
+  (pg_temp.ev('evt_q1')).lock_token is null and
   (pg_temp.ev('evt_q1')).processed_at is not null and (pg_temp.ev('evt_q1')).result = 'applied'
   and (pg_temp.ev('evt_q1')).locked_until is null and (pg_temp.ev('evt_q1')).reconcile_reason is null
   and (pg_temp.ev('evt_q1')).resolved_at is null);
-select pg_temp.check('concluir de novo é idempotente (false)', not finish_billing_event((pg_temp.ev('evt_q1')).id, 'reconcile_duplicate_cycle'));
+select pg_temp.check('concluir de novo é idempotente (false)', not finish_billing_event((pg_temp.ev('evt_q1')).id, (select lock_token from q1_token), 'reconcile_duplicate_cycle'));
 select pg_temp.check('resultado original mantido', (pg_temp.ev('evt_q1')).result = 'applied');
 select pg_temp.check('conclui com reconcile_*: motivo padrão = resultado',
-  finish_billing_event((pg_temp.ev('evt_q2')).id, 'reconcile_duplicate_cycle'));
+  finish_billing_event((pg_temp.ev('evt_q2')).id, (pg_temp.ev('evt_q2')).lock_token, 'reconcile_duplicate_cycle'));
 select pg_temp.check('reconcile_* guarda o motivo e não é marcado como resolvido',
   (pg_temp.ev('evt_q2')).reconcile_reason = 'reconcile_duplicate_cycle' and (pg_temp.ev('evt_q2')).resolved_at is null);
 select pg_temp.check('conclui com rejected_* e motivo explícito',
-  finish_billing_event((pg_temp.ev('evt_q3')).id, 'rejected_amount', 'valor fora do catálogo'));
-select pg_temp.expect_error('resultado fora do formato', $q$select finish_billing_event((pg_temp.ev('evt_q4')).id, 'ok')$q$, '23514');
+  finish_billing_event((pg_temp.ev('evt_q3')).id, (pg_temp.ev('evt_q3')).lock_token, 'rejected_amount', 'valor fora do catálogo'));
+select pg_temp.expect_error('resultado fora do formato', $q$select finish_billing_event((pg_temp.ev('evt_q4')).id, (pg_temp.ev('evt_q4')).lock_token, 'ok')$q$, '23514');
 select pg_temp.check('evento já processado não é reservado',
   not exists (select 1 from claim_billing_events(100) where external_id in ('evt_q1', 'evt_q2', 'evt_q3')));
 
 -- ---------------------------------------------------------------- falha recuperável e limite de tentativas
 select pg_temp.check('falha recuperável: continua pendente, libera a reserva e guarda o motivo técnico',
-  fail_billing_event((pg_temp.ev('evt_q4')).id, repeat('x', 800)));
+  fail_billing_event((pg_temp.ev('evt_q4')).id, (pg_temp.ev('evt_q4')).lock_token, repeat('x', 800)));
 select pg_temp.check('motivo truncado em 500 e sem conclusão',
   length((pg_temp.ev('evt_q4')).error) = 500 and (pg_temp.ev('evt_q4')).processed_at is null
   and (pg_temp.ev('evt_q4')).locked_until is null and (pg_temp.ev('evt_q4')).result is null);
@@ -67,14 +69,54 @@ set role service_role;
 select pg_temp.check('reserva expirada é retomada', exists (select 1 from claim_billing_events(100) where external_id = 'evt_q5'));
 select pg_temp.check('retomada incrementa attempts', (pg_temp.ev('evt_q5')).attempts = 2);
 -- esgota evt_q6 até o limite
-select fail_billing_event((pg_temp.ev('evt_q6')).id, 'Asaas indisponível (HTTP 503).'); -- libera a reserva feita acima
+select fail_billing_event((pg_temp.ev('evt_q6')).id, (pg_temp.ev('evt_q6')).lock_token, 'Asaas indisponível (HTTP 503).'); -- libera a reserva feita acima
 do $$ begin
   for i in 1..10 loop
-    perform fail_billing_event(e.id, 'Asaas indisponível (HTTP 503).') from claim_billing_events(100) e where e.external_id = 'evt_q6';
+    perform fail_billing_event(e.id, e.lock_token, 'Asaas indisponível (HTTP 503).') from claim_billing_events(100) e where e.external_id = 'evt_q6';
   end loop;
 end $$;
 select pg_temp.check('attempts para no limite', (pg_temp.ev('evt_q6')).attempts = billing_event_max_attempts());
 select pg_temp.check('esgotado não é mais reservado', not exists (select 1 from claim_billing_events(100) where external_id = 'evt_q6'));
+
+-- ---------------------------------------------------------------- fencing: A reserva → expira → B reserva → A termina tarde
+insert into webhook_events (provider, external_id, event_type, payload) values ('asaas', 'evt_fence', 'PAYMENT_RECEIVED', '{"payment_id":"pay_fence"}');
+create temp table fence (who text, token uuid);
+grant all on fence to service_role;
+insert into fence select 'A', lock_token from claim_billing_events(100) where external_id = 'evt_fence';
+reset role;
+update webhook_events set locked_until = now() - interval '1 second' where external_id = 'evt_fence'; -- a reserva de A expira
+set role service_role;
+insert into fence select 'B', lock_token from claim_billing_events(100) where external_id = 'evt_fence';
+select pg_temp.check('B reservou com token novo (geração 2)',
+  (select count(distinct token) from fence) = 2 and (pg_temp.ev('evt_fence')).attempts = 2
+  and (pg_temp.ev('evt_fence')).lock_token = (select token from fence where who = 'B'));
+select pg_temp.check('A atrasado não conclui', not finish_billing_event((pg_temp.ev('evt_fence')).id, (select token from fence where who = 'A'), 'applied'));
+select pg_temp.check('A atrasado não registra falha nem libera a reserva de B',
+  not fail_billing_event((pg_temp.ev('evt_fence')).id, (select token from fence where who = 'A'), 'timeout em A'));
+select pg_temp.check('reserva de B intacta: sem resultado, sem erro, token e prazo de B',
+  (pg_temp.ev('evt_fence')).processed_at is null and (pg_temp.ev('evt_fence')).result is null and (pg_temp.ev('evt_fence')).error is null
+  and (pg_temp.ev('evt_fence')).lock_token = (select token from fence where who = 'B') and (pg_temp.ev('evt_fence')).locked_until > now());
+select pg_temp.check('reserva vigente de B não é pega por terceiro', not exists (select 1 from claim_billing_events(100) where external_id = 'evt_fence'));
+select pg_temp.check('B conclui', finish_billing_event((pg_temp.ev('evt_fence')).id, (select token from fence where who = 'B'), 'duplicate'));
+select pg_temp.check('resultado é o de B', (pg_temp.ev('evt_fence')).result = 'duplicate' and (pg_temp.ev('evt_fence')).lock_token is null);
+select pg_temp.check('A depois da conclusão de B: false', not finish_billing_event((pg_temp.ev('evt_fence')).id, (select token from fence where who = 'A'), 'applied'));
+select pg_temp.check('B de novo: idempotente (false)', not finish_billing_event((pg_temp.ev('evt_fence')).id, (select token from fence where who = 'B'), 'applied'));
+select pg_temp.check('resultado de B preservado', (pg_temp.ev('evt_fence')).result = 'duplicate');
+select pg_temp.expect_error('token nulo', $q$select finish_billing_event((pg_temp.ev('evt_fence')).id, null, 'applied')$q$, '22023');
+-- recuperação: reserva expirada e não retomada por ninguém ainda pode ser concluída pelo próprio dono
+insert into webhook_events (provider, external_id, event_type, payload) values ('asaas', 'evt_fence2', 'PAYMENT_RECEIVED', '{}');
+create temp table fence2 as select lock_token from claim_billing_events(100) where external_id = 'evt_fence2';
+reset role;
+update webhook_events set locked_until = now() - interval '1 second' where external_id = 'evt_fence2';
+set role service_role;
+select pg_temp.check('dono com reserva expirada, sem novo dono, conclui', finish_billing_event((pg_temp.ev('evt_fence2')).id, (select lock_token from fence2), 'applied'));
+-- falha de B libera para nova tentativa (recuperação continua funcionando)
+insert into webhook_events (provider, external_id, event_type, payload) values ('asaas', 'evt_fence3', 'PAYMENT_RECEIVED', '{}');
+create temp table fence3 as select lock_token from claim_billing_events(100) where external_id = 'evt_fence3';
+select pg_temp.check('dono registra falha e libera', fail_billing_event((pg_temp.ev('evt_fence3')).id, (select lock_token from fence3), 'Asaas indisponível (HTTP 503).'));
+select pg_temp.check('evento volta a ser reservável com token novo',
+  exists (select 1 from claim_billing_events(100) e where e.external_id = 'evt_fence3' and e.lock_token <> (select lock_token from fence3)));
+select pg_temp.check('token antigo da falha não vale mais', not finish_billing_event((pg_temp.ev('evt_fence3')).id, (select lock_token from fence3), 'applied'));
 
 -- ---------------------------------------------------------------- view de tratamento operacional
 select pg_temp.check('view: reconcile_* e rejected_* pendentes de conciliação',
@@ -100,8 +142,8 @@ select pg_temp.expect_error('reconcile sem motivo', $q$update webhook_events set
 set role authenticated;
 set request.jwt.claim.sub = '00000000-0000-0000-0000-0000000000a1';
 select pg_temp.expect_error('dono reserva eventos', 'select * from claim_billing_events(1)', '42501');
-select pg_temp.expect_error('dono conclui evento', $q$select finish_billing_event(1, 'applied')$q$, '42501');
-select pg_temp.expect_error('dono registra falha', $q$select fail_billing_event(1, 'x')$q$, '42501');
+select pg_temp.expect_error('dono conclui evento', $q$select finish_billing_event(1, gen_random_uuid(), 'applied')$q$, '42501');
+select pg_temp.expect_error('dono registra falha', $q$select fail_billing_event(1, gen_random_uuid(), 'x')$q$, '42501');
 select pg_temp.expect_error('dono lê a view', 'select * from billing_events_attention', '42501');
 reset role;
 set role anon;
