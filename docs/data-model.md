@@ -1,6 +1,6 @@
 # Anota.Ai — Modelo de dados
 
-> Schema completo: `supabase/migrations/20261205000000_initial_schema.sql`.
+> Schema: `supabase/migrations/20261205000000_initial_schema.sql` + `20261205010000_onboarding.sql`.
 > Ao alterar o banco, crie uma nova migração e atualize este arquivo.
 
 São 12 tabelas no Postgres do Supabase, todas ligadas a `businesses` por `business_id`, o que isola cada cliente com Row Level Security (RLS). No MVP, 1 usuário = 1 negócio (`businesses.owner_id` único); multiusuário fica para a v2.
@@ -53,7 +53,8 @@ auth.users 1─1 businesses 1─1 subscriptions
 | `default_service_time` | time | hora usada no CSV sem hora (RN-06) |
 | `timezone` | text | `America/Sao_Paulo` |
 | `monthly_send_limit` | int | padrão 500 (RN-18) |
-| `onboarding_completed_at`, `activated_at` | timestamptz | ativação (RN-04) |
+| `onboarding_step` | smallint | último passo do onboarding concluído (0–4) |
+| `onboarding_completed_at`, `activated_at` | timestamptz | fim do onboarding; ativação (RN-04) |
 | `terms_version`, `terms_accepted_at` | text, timestamptz | aceite dos termos (nulos até o aceite, no caso de login Google) |
 | `deleted_at` | timestamptz | exclusão de conta (apagar em 30 dias) |
 
@@ -132,15 +133,17 @@ Contadores (`total_rows`, `valid_rows`, `error_rows`, `duplicate_rows`), `errors
 | `handle_new_user()` | trigger de signup em `auth.users`: cria o negócio (RN-01) |
 | `create_trial_subscription()` | trigger da RN-01: cria o trial de 7 dias |
 | `sent_this_month(business_id)` | contagem para o limite mensal (RN-18), no fuso do negócio |
+| `connect_whatsapp(instance_id, token)` | passo 4 do onboarding: guarda o token no Vault e grava `whatsapp_connections` do negócio logado |
 
 ## RLS
 
 | Tabela | Usuário logado | Service role |
 | --- | --- | --- |
-| `businesses` | lê e escreve a própria linha | tudo |
+| `businesses` | lê a própria linha; UPDATE só nas colunas editáveis (nome, tipo, contatos, Google, janela de envio, onboarding, termos); sem INSERT nem DELETE | tudo |
 | `customers`, `appointments`, `csv_imports`, `templates` (próprios) | lê e escreve | tudo |
 | `templates` (presets) | lê | tudo |
-| `messages`, `click_events`, `review_snapshots`, `opt_outs`, `subscriptions`, `whatsapp_connections` | só lê | tudo |
+| `messages`, `click_events`, `review_snapshots`, `opt_outs`, `subscriptions` | só lê | tudo |
+| `whatsapp_connections` | só lê; escrita pela função `connect_whatsapp` | tudo |
 | `webhook_events` | nada | tudo |
 
 ## Consultas do painel

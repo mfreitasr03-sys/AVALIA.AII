@@ -33,7 +33,7 @@ src/
 ├── app/                 # rotas Next.js (App Router)
 │   ├── (auth)/          # login, cadastro
 │   ├── (app)/           # área logada
-│   │   ├── comecar/     # onboarding (4 passos + envio de teste)
+│   │   ├── onboarding/  # 4 passos (negócio, Google, mensagem, WhatsApp)
 │   │   ├── dashboard/
 │   │   ├── clientes/    # atendimentos: lista, novo, importar CSV
 │   │   ├── configuracoes/  # negócio, Google, WhatsApp, mensagem
@@ -90,4 +90,9 @@ src/
 3. Ao criar ou alterar tabela, crie uma nova migração em `supabase/migrations` e atualize `docs/data-model.md`
 4. Ao criar endpoint novo, atualize `docs/api.md`
 5. Toda regra RN-xx implementada ganha pelo menos um teste em Vitest
-6. Rode `pnpm lint` e `pnpm build` antes de considerar pronto
+6. Rode `pnpm lint`, `pnpm test` e `pnpm build` antes de considerar pronto
+
+## Notas do app web
+- Tipos do banco em `apps/web/src/types/database.ts` são escritos à mão; ao criar o projeto Supabase, gere com `supabase gen types`
+- `businesses` não aceita INSERT do usuário: o negócio nasce no trigger de signup. O app só faz UPDATE nas colunas liberadas
+- `NEXT_PUBLIC_*` são embutidas no build: defina-as no ambiente antes do `pnpm build` (Vercel faz isso)

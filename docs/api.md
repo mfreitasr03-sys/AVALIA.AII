@@ -11,7 +11,27 @@
 - Rotas que mudam `messages` usam o client admin (service role) depois de validar a sessão.
 - Datas em ISO 8601 com fuso (`2026-12-05T14:30:00-03:00`).
 
-## Negócio e onboarding
+## Autenticação (implementado)
+
+| Método | Rota | O que faz |
+| --- | --- | --- |
+| GET | `/api/auth/callback?code=&next=` | Troca o código do link de confirmação por sessão e redireciona para `next` (só caminhos internos; padrão `/onboarding`). Falha → `/login?erro=link` |
+
+Cadastro, login e saída são Server Actions em `src/app/(auth)/actions.ts` (`signUp`, `signIn`, `signOut`).
+
+## Onboarding (implementado como Server Actions)
+
+Em `src/app/(app)/onboarding/actions.ts`. Todas validam com Zod, checam a ordem dos passos e fazem UPDATE em `businesses`.
+
+| Action | Passo | Grava |
+| --- | --- | --- |
+| `saveBusinessStep` | 1 | `name`, `segment`, `phone_e164` |
+| `saveGoogleStep` | 2 | `review_url`, `google_place_id` |
+| `saveTemplateStep` | 3 | template ativo do negócio em `templates` |
+| `connectWhatsappStep` | 4 | RPC `connect_whatsapp` + conclui o onboarding |
+| `skipWhatsappStep` | 4 | conclui o onboarding |
+
+## Negócio e onboarding (planejado)
 
 | Método | Rota | O que faz | Regras |
 | --- | --- | --- | --- |
