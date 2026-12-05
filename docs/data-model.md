@@ -119,7 +119,7 @@ Escrita apenas pelo servidor (service role): o navegador só lê.
 
 ### `subscriptions`
 
-`status` (`trialing`, `active`, `past_due`, `expired`, `canceled`), `plan` (`essencial`, `profissional`; `monthly` e `annual` são planos antigos, fora de venda, mantidos no histórico), `current_period_start`, `trial_ends_at`, `current_period_end`, `billing_provider`, `provider_customer_id`, `provider_subscription_id`. Escrita apenas pelos webhooks do Stripe e pelo job de trial.
+`status` (`trialing`, `active`, `past_due`, `expired`, `canceled`), `plan` (`essencial`, `profissional`; `monthly` e `annual` são planos antigos, fora de venda, mantidos no histórico), `current_period_start`, `trial_ends_at`, `current_period_end`, `billing_provider` (padrão `asaas` para novas linhas; linhas existentes mantêm o provedor gravado), `provider_customer_id`, `provider_subscription_id`, `grace_until` (fim da tolerância de `past_due`), `pending_plan` (downgrade agendado; só plano vendável). Escrita só pelo servidor, via `apply_payment_event` (e, nas próximas etapas, ações de assinatura e jobs).
 
 ### `csv_imports`
 
@@ -127,7 +127,45 @@ Contadores (`total_rows`, `valid_rows`, `error_rows`, `duplicate_rows`), `errors
 
 ### `payments`
 
-Uma linha por cobrança do provedor, independente de qual seja (`provider` + `provider_payment_id` únicos). `kind` = `subscription` (exige `period_start`/`period_end` do ciclo pago) ou `pack` (exige `credits`). `status`: `pending`, `paid` (exige `paid_at`), `failed`, `refunded`, `canceled`. Escrita só pelo servidor; o dono lê o próprio histórico.
+Uma linha por cobrança do provedor, independente de qual seja (`provider` + `provider_payment_id` únicos). `kind` = `subscription` (exige `period_start`/`period_end` do ciclo pago) ou `pack` (exige `credits`). `status`: `pending`, `overdue`, `paid` (exige `paid_at`), `failed`, `refunded`, `canceled`. Escrita só pelo servidor, via `apply_payment_event`; o dono lê o próprio histórico. Pagamentos nunca são apagados.
+
+#### `apply_payment_event` — transições aceitas
+
+Evento normalizado (`confirmed`, `overdue`, `refunded`, `canceled`), processado numa transação com trava na assinatura do negócio (a mesma de `reserve_credit`) e na linha do pagamento.
+
+**Ciclo da assinatura** — recebido como datas civis de vencimento (`YYYY-MM-DD`) da recorrência no provedor: `p_due_date` (vencimento desta cobrança = início, incluído) e `p_next_due_date` (vencimento da próxima = fim, excluído). As datas viram meia-noite de `America/Sao_Paulo` com `timestamp AT TIME ZONE` (`sp_midnight`), sem depender do TimeZone da sessão; não há soma presumida de "1 mês". Coerência exigida:
+- `p_next_due_date` no mês civil seguinte ao de `p_due_date` (`rejected_period`);
+- sem sobreposição com ciclos já registrados do negócio, inclusive mesmo início com outro fim (`rejected_cycle_overlap`);
+- sem lacuna menor que um passo mensal entre ciclos vizinhos (`rejected_cycle_gap`); lacuna de um mês ou mais é aceita (cobrança cujo evento ainda não chegou ou não foi paga), e o ciclo que faltava precisa encaixar exatamente.
+- **Limitação:** o dia exato do próximo vencimento em meses curtos (vencimentos nos dias 29–31) segue a regra do Asaas, que a documentação não descreve. O banco não inventa essa regra; usa as datas informadas pelo provedor. Validar no sandbox antes da produção.
+
+**Plano esperado** — assinatura só aplica o plano igual ao atual ou ao `pending_plan` registrado antes (pela ação de assinar/trocar de plano, C4). Qualquer outro plano vendável com valor correto: `reconcile_unexpected_plan`.
+
+| Status atual → evento | `confirmed` | `overdue` | `refunded` | `canceled` |
+| --- | --- | --- | --- | --- |
+| (novo) / `pending` | `paid` + concessão | `overdue` | `refunded` (reconcile: sem confirmação) | `canceled` |
+| `overdue` | `paid` + concessão | duplicate | `refunded` (reconcile) | `canceled` |
+| `paid` | duplicate | ignored_stale | `refunded` + revoga o saldo restante | reconcile (continua `paid`) |
+| `refunded` | ignored_stale | ignored_stale | duplicate | ignored_stale |
+| `canceled` | ignored_stale | ignored_stale | `refunded` (reconcile) | duplicate |
+
+- Validação antes de gravar (senão `rejected_<motivo>`, nada é gravado): negócio existe; provedor igual ao vinculado à assinatura; plano vendável; valor = catálogo (`plan_offer`); assinatura com ciclo de exatamente 1 mês e o mesmo `provider_subscription_id`; pacote com a quantidade do catálogo e sem ciclo; o mesmo pagamento nunca muda de negócio, tipo, plano, valor ou ciclo.
+- Assinatura confirmada: cota `plan_cycle` de `plan_credits(plan)` válida de `period_start` a `period_end` (não acumula; pagamento antecipado não libera crédito antes do ciclo). `pending_plan` é limpo quando o plano pago é ele. Segundo pagamento do mesmo ciclo: registrado como pago, sem segunda cota (`reconcile_duplicate_cycle`). A assinatura só avança: vira `active` no ciclo pago se ele for igual ou posterior ao vigente; pagamento de ciclo anterior não regride. Assinatura `canceled` não é reativada (`reconcile_canceled_subscription`).
+- Pacote confirmado: concessão `pack` válida por 30 dias a partir do pagamento.
+- Vencido (assinatura `active`/`past_due`, plano esperado, ciclo igual ou posterior ao vigente): `past_due` com `grace_until` = vencimento + 7 dias, meia-noite de São Paulo (mantém a menor). Não concede cota.
+
+**Resultados que exigem tratamento operacional** (o resultado não é gravado no banco nesta etapa; o webhook da C3 vai registrá-lo em `webhook_events` e alertar):
+
+| Resultado | O que foi gravado | Créditos | Ação esperada |
+| --- | --- | --- | --- |
+| `reconcile_duplicate_cycle` | pagamento `paid` de um ciclo que já tinha cota | nenhum adicional | estornar a cobrança duplicada no provedor |
+| `reconcile_unexpected_plan` | pagamento `paid`/`overdue` com plano diferente do atual e do `pending_plan`; assinatura intacta | nenhum | conferir a assinatura no provedor; estornar ou registrar a troca e conceder ajuste manual |
+| `reconcile_refund_without_confirmation` | pagamento `refunded` sem confirmação anterior | nenhum | conferir no provedor |
+| `reconcile_paid_payment_canceled` | pagamento continua `paid` | mantidos | conferir no provedor |
+| `reconcile_canceled_subscription` | pagamento `paid` e cota do ciclo; assinatura continua `canceled` | cota do ciclo | decidir reativação ou estorno |
+
+Até a C3, esses casos podem ser encontrados por consulta: pagamento de assinatura `paid` sem concessão ligada (`credit_grants.payment_id`) = ciclo duplicado ou plano inesperado.
+- Estorno de pagamento pago: revoga o saldo restante da concessão (0 se tudo foi consumido, o que encerra a concessão); o consumido não volta. Estorno parcial e chargeback: tratamento definido no webhook (C3).
 
 ### `credit_grants`
 
@@ -167,8 +205,12 @@ Livro só de inclusão (sem UPDATE/DELETE para nenhum papel da API). `entry_type
 | `claim_due_messages(limit)` | só service role: reserva mensagens vencidas, 1 por negócio, `SKIP LOCKED`, revalidando o status na linha travada (sem reserva dupla em execuções simultâneas); marca como `send_uncertain` as presas em `sending` há > 10 min (podem ter sido entregues); nunca reserva `send_uncertain` |
 | `claim_message(message_id, business_id, confirm_uncertain = false)` | só service role: reserva uma mensagem para "Disparar agora"; `send_uncertain` só com `confirm_uncertain = true` |
 | `available_credits(business_id)` | só service role: saldo utilizável agora |
-| `reserve_credit(message_id)` | só service role: reserva 1 crédito antes do envio, com trava na assinatura; idempotente. Devolve `reserved`, `already_reserved`, `test`, `ineligible` ou `no_credit` |
+| `reserve_credit(message_id)` | só service role: reserva 1 crédito antes do envio, com trava na assinatura; idempotente; `past_due` só até `grace_until`. Devolve `reserved`, `already_reserved`, `test`, `ineligible` ou `no_credit` |
 | `release_credit(message_id)` | só service role: devolve o consumo em aberto após recusa confirmada; `lost` se a concessão estiver encerrada ou vencida |
+| `plan_credits(plan)` | só service role: créditos por ciclo (`essencial` 20, `profissional` 50, `trial` 10; planos antigos: nulo). Fonte única no banco; teste de integração compara com `@anota/shared` |
+| `plan_offer(plan)` | só service role: créditos, preço e pacote dos planos vendáveis (planos antigos não retornam linha) |
+| `apply_payment_event(...)` | só service role: aplica evento de pagamento normalizado, com ciclo por datas civis de vencimento (ver `payments`) |
+| `sp_midnight(date)`, `sp_month_index(timestamptz)` | só service role: meia-noite e mês civil em `America/Sao_Paulo`, independentes do TimeZone da sessão |
 | `credit_grant_init()` / `credit_grant_open_ledger()` | triggers de `credit_grants`: saldo inicial e lançamento `grant` |
 | `credit_ledger_apply()` | trigger de `credit_ledger`: valida negócio, mensagem e estorno, e aplica o lançamento em `remaining` |
 | `register_click(token, user_agent, ip_hash, is_bot)` | só service role: grava o clique e devolve o `review_url` (RN-10) |
