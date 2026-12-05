@@ -79,7 +79,24 @@ pago e a reversão do cancelamento (estratégia A: remover as cobranças futuras
 - **Registro de evidências** (por passo): data/hora; método e caminho; status HTTP e corpo da resposta (sem chave e
   sem CPF); `GET /subscriptions/{id}` e `GET /subscriptions/{id}/payments` antes e depois; ids, tipos e horários dos
   eventos recebidos (inclusive duplicados).
-- **Observação diferida:** testes que dependem da geração automática são observados de novo **após 24 h**.
+- **Observação diferida (T1, T2, T5):** a geração das cobranças é gradual — cada cobrança é criada 40 dias antes do
+  seu vencimento ([FAQ - Assinaturas](https://docs.asaas.com/docs/faq-assinaturas)). Por isso há dois níveis,
+  registrados separadamente:
+  - **Verificação inicial (24 h):** nova consulta após 24 h, para detectar efeitos imediatos (remoção, recriação ou
+    geração indevida). Não comprova o comportamento da recorrência.
+  - **Validação definitiva (janela de geração):** observação até a **próxima janela efetiva de geração** da
+    assinatura testada, isto é, até a data em que a próxima cobrança da recorrência seria gerada. Data prevista =
+    vencimento dessa próxima cobrança − 40 dias (regra documentada). Registrar a **data prevista** e a **data
+    efetivamente observada** (cobrança presente/ausente no `GET` da listagem e evento `PAYMENT_CREATED` recebido ou
+    ausente). Não se usa prazo fixo além dessa janela: se a geração não ocorrer na data prevista, registrar a
+    divergência e continuar observando até a geração ou até a decisão de reprovar.
+- **Assinatura de janela curta (AJ), opcional:** para encurtar a espera, pode-se criar uma assinatura de teste cujo
+  `nextDueDate` faça a próxima janela de geração cair em prazo menor (escolher o primeiro vencimento de modo que o
+  vencimento da cobrança seguinte − 40 dias seja uma data próxima). Só vale se a janela for confirmada pelas
+  evidências: antes da data prevista, a listagem (`GET /subscriptions/{id}/payments`) **não** contém a cobrança
+  seguinte; depois dela, a cobrança aparece (ou, no cenário testado, deixa de aparecer) e o evento correspondente é
+  registrado. A AJ substitui a AB nos testes T1, T2 e T5 apenas para a validação definitiva, e as datas prevista e
+  observada são registradas da mesma forma.
 
 ---
 
@@ -96,17 +113,24 @@ Modelo de preenchimento (copiar abaixo de cada teste):
 | Estado da assinatura após (`GET`) | |
 | Estado de cada cobrança após (`GET`) | |
 | Eventos recebidos (tipo, id, horário) | |
-| Observação após 24 h (se aplicável) | |
+| Verificação inicial após 24 h (T1, T2, T5) | |
+| Próxima cobrança da recorrência (vencimento) | |
+| Data prevista da janela de geração (vencimento − 40 dias) | |
+| Data efetivamente observada da geração (ou da ausência confirmada) | |
+| Evidência da janela (`GET` da listagem antes/depois e `PAYMENT_CREATED`) | |
 | Hipóteses confirmadas / refutadas | |
-| Resultado | ☐ Aprovado ☐ Reprovado ☐ Bloqueia a estratégia A |
+| Resultado | ☐ Aprovado (verificação inicial) ☐ Aprovado (definitivo) ☐ Reprovado ☐ Bloqueia a estratégia A |
 
 ### T1 — `PUT /subscriptions/{id}` com `endDate`
 
 - **Pré-condições:** AB ativa; C1 e C2 pendentes.
 - **Chamada:** `PUT /subscriptions/{id}` com `{"endDate": "<dia anterior ao vencimento de C2>"}`.
-- **Observar:** `endDate` e `status` no `GET`; C2 mantida ou removida; nenhuma cobrança nova após 24 h; eventos
-  `SUBSCRIPTION_UPDATED` e eventual `PAYMENT_DELETED`.
-- **Evidência:** resposta do `PUT`; `GET`s antes/depois; listagem após 24 h; eventos.
+- **Observar:** `endDate` e `status` no `GET`; C2 mantida ou removida; eventos `SUBSCRIPTION_UPDATED` e eventual
+  `PAYMENT_DELETED`.
+  - *Verificação inicial (24 h):* nenhuma cobrança nova nem alteração das existentes.
+  - *Validação definitiva:* na janela de geração da primeira cobrança com vencimento **posterior** ao `endDate`, ela
+    **não** é gerada (listagem sem a cobrança e nenhum `PAYMENT_CREATED`); registrar datas prevista e observada.
+- **Evidência:** resposta do `PUT`; `GET`s antes/depois; listagem após 24 h e na janela de geração; eventos.
 - **Risco:** se não impedir novas cobranças, a renovação continua; se remover C2 silenciosamente, o histórico de
   operações diverge; se mudar o status, o cancelamento efetiva antes do fim do período pago. Hipóteses: H1, H2.
 
@@ -114,9 +138,12 @@ Modelo de preenchimento (copiar abaixo de cada teste):
 
 - **Pré-condições:** C2 pendente (AB, com ou sem T1).
 - **Chamada:** `DELETE /payments/{C2}`.
-- **Observar:** `deleted: true`; `GET` de C2 removida; assinatura ativa e `nextDueDate` inalterado; **após 24 h, nenhuma
-  cobrança recriada com o mesmo vencimento**; `PAYMENT_DELETED` com `subscription`.
-- **Evidência:** resposta; `GET` da cobrança e da assinatura; listagem após 24 h; evento.
+- **Observar:** `deleted: true`; `GET` de C2 removida; assinatura ativa e `nextDueDate` inalterado;
+  `PAYMENT_DELETED` com `subscription`.
+  - *Verificação inicial (24 h):* nenhuma cobrança recriada com o vencimento de C2.
+  - *Validação definitiva:* na janela de geração seguinte da assinatura (próxima cobrança da recorrência), a
+    recorrência gera **somente** a cobrança daquele ciclo e **não** recria C2; registrar datas prevista e observada.
+- **Evidência:** resposta; `GET` da cobrança e da assinatura; listagem após 24 h e na janela de geração; eventos.
 - **Risco:** cobrança recriada pode ser paga após o cancelamento; cobrança removida e não restaurada interrompe a
   franquia do ciclo seguinte (desejado no cancelamento, indevido na reversão). Hipótese: H4.
 
@@ -145,9 +172,12 @@ Modelo de preenchimento (copiar abaixo de cada teste):
 
 - **Pré-condições:** T1 aplicado.
 - **Chamadas (em ordem):** `PUT` com `{"endDate": null}`; se recusado, `PUT` sem o campo; `PUT` com data distante.
-- **Observar:** valor final no `GET`; retomada da geração (cobrança do ciclo seguinte após 24 h, sem duplicar a C2
-  restaurada); `SUBSCRIPTION_UPDATED`.
-- **Evidência:** respostas; `GET`s; listagem após 24 h; eventos.
+- **Observar:** valor final no `GET`; `SUBSCRIPTION_UPDATED`.
+  - *Verificação inicial (24 h):* nenhuma cobrança duplicada (em especial da C2 restaurada).
+  - *Validação definitiva:* na janela de geração da cobrança do ciclo seguinte ao antigo `endDate`, a geração é
+    retomada — cobrança presente na listagem e `PAYMENT_CREATED` recebido — sem duplicar a C2 restaurada; registrar
+    datas prevista e observada.
+- **Evidência:** respostas; `GET`s; listagem após 24 h e na janela de geração; eventos.
 - **Risco:** sem limpar nem prorrogar, a reversão não restabelece a recorrência; retomada que recria cobrança já
   restaurada gera cobrança duplicada. Hipótese: H3.
 
@@ -268,13 +298,22 @@ Um teste só é aprovado quando, cumulativamente:
    estado esperado (HTTP 200 sozinho não aprova);
 2. a listagem de cobranças é coerente com esse estado;
 3. os eventos esperados foram recebidos e registrados por id, e nenhum evento inesperado alteraria pagamentos;
-4. nos testes dependentes da geração automática (T1, T2, T5), a observação após 24 h não mostra divergência;
+4. nos testes dependentes da geração automática (T1, T2, T5), a verificação inicial de 24 h não mostra divergência
+   **e**, para a aprovação **definitiva**, a observação na janela de geração confirma o comportamento esperado, com a
+   data prevista e a data efetivamente observada registradas e comprovadas pelo `GET` da listagem (antes e depois) e
+   pelo evento correspondente (ou sua ausência confirmada);
 5. as respostas de repetição (T7) e de recusa (T3) foram registradas com status e códigos exatos.
+
+T1, T2 e T5 aprovados apenas na verificação inicial de 24 h ficam com status **"Aprovado (verificação inicial)"**:
+esse status **não** conta como aprovação para o checklist da seção 7 nem para descartar os critérios de bloqueio da
+estratégia A. Somente **"Aprovado (definitivo)"**, com a evidência da janela de geração, conta.
 
 ### 6.2 Reprovação de um teste
 
 Qualquer um: estado observado diferente do esperado; evidência incompleta (sem `GET` posterior, sem eventos ou sem
-observação de 24 h quando exigida); evento inesperado com efeito financeiro; resposta sem status/códigos registrados.
+verificação de 24 h ou sem a evidência da janela de geração quando exigidas); geração na janela que contraria o
+esperado (cobrança gerada após o `endDate`, C2 recriada, geração não retomada após limpar/prorrogar o `endDate`);
+evento inesperado com efeito financeiro; resposta sem status/códigos registrados.
 
 ### 6.3 Bloqueio da estratégia A
 
@@ -295,7 +334,10 @@ A estratégia A fica bloqueada (exige nova decisão de arquitetura) se ocorrer q
 - [ ] Autorização explícita para executar as chamadas no sandbox registrada.
 - [ ] T1–T10 executados, com o formulário preenchido e evidências anexadas.
 - [ ] X1–X3 executados e preenchidos.
-- [ ] Observações de 24 h concluídas (T1, T2, T5).
+- [ ] Verificação inicial de 24 h concluída (T1, T2, T5).
+- [ ] Validação definitiva na janela de geração concluída para T1, T2 e T5, com data prevista e data observada
+      registradas e evidência de `GET` da listagem e eventos (aprovação "definitiva", não apenas "inicial").
+- [ ] Se usada a assinatura de janela curta (AJ), janela confirmada pelas evidências antes e depois da data prevista.
 - [ ] Hipóteses H1–H9 marcadas como confirmadas ou refutadas.
 - [ ] Nenhum critério de bloqueio da estratégia A (6.3) ocorrido — ou nova decisão registrada.
 - [ ] Formato das recusas e das repetições (T3, T7) documentado para a classificação no código.
