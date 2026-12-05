@@ -101,6 +101,13 @@ Em `src/app/(app)/clientes/actions.ts`:
 
 Todo webhook: valida a assinatura/segredo, grava em `webhook_events` (`provider` + `external_id` únicos) e só então processa. Evento repetido **já processado** responde `200` sem reprocessar; evento repetido cuja tentativa anterior falhou (`processed_at` nulo) é reprocessado, para que a reentrega do provedor não perca o efeito (ex.: um opt-out).
 
+Asaas (`POST /api/webhooks/asaas`):
+- Autenticação: cabeçalho `asaas-access-token` comparado em tempo constante com `ASAAS_WEBHOOK_TOKEN` (sem ele configurado: `503`; token errado: `401`). O Asaas não assina o corpo: use HTTPS e, se possível, allowlist de IP na borda.
+- Corpo validado com Zod e normalizado por `normalizeAsaasEvent`: inválido → `400`; irrelevante/desconhecido e `PAYMENT_CONFIRMED` de Pix/boleto → `200 {ignored:true}` sem gravar.
+- Eventos financeiros, de conciliação e de disputa: gravados em `webhook_events` (id do evento do Asaas = `external_id`; só metadados: ids, valor em centavos, vencimentos, forma de pagamento, motivo, `dateCreated` e `externalReference` só nos formatos do produto) **antes** da resposta. Falha ao gravar → `500` (o Asaas reenvia). Mesmo id de evento → `duplicate: true`.
+- Depois de gravar, processa a fila (`claim_billing_events` → `apply_payment_event` → `finish/fail_billing_event` com o `lock_token`) e responde `200 {received, duplicate, processed, result, queue}`. Falha de processamento não vira erro HTTP: o evento fica pendente para a próxima entrega (ou o job da C3d).
+- Vínculo: assinatura por `subscriptions.provider_subscription_id`; pacote por `externalReference` `pack:<business_id>:<purchase_id>` (dois uuids gerados pelo servidor); plano e pacote identificados pelo valor (o banco revalida). Sem vínculo ou sem a próxima cobrança gerada no Asaas: pendente (nova tentativa). Pagamento já registrado usa o ciclo gravado em `payments`, sem consultar o Asaas. Conciliação (reembolso parcial, estorno em andamento, restauração, recebimento em dinheiro desfeito, forma de pagamento não vendida) e disputa: `reconcile_*`, sem alterar créditos.
+
 Z-API (LGPD): o `payload` gravado é só um registro mínimo de metadados, nunca o corpo recebido. Mensagens recebidas que não são pedido de descadastro (conversas comuns, mensagens do próprio negócio, grupos) respondem `200 {ignored:true}` e não são gravadas nem processadas. Para o SAIR grava-se `{instanceId, messageId, command: "opt_out", momment}`, sem texto nem telefone; para status, `{instanceId, status, ids, momment}`; para conexão/desconexão, `{instanceId, connected | error, momment}`. Erros registrados em `webhook_events.error` e nos logs não contêm telefone nem texto.
 
 | Rota | Origem | Eventos | Efeito |
@@ -108,7 +115,7 @@ Z-API (LGPD): o `payload` gravado é só um registro mínimo de metadados, nunca
 | `/api/webhooks/zapi?secret=` | Z-API (implementado) | conexão / desconexão | Atualiza `whatsapp_connections.status`; alerta (RN-14) |
 | | | status da mensagem | Preenche `delivered_at`, `read_at` |
 | | | mensagem recebida | Detecta SAIR / PARAR / STOP e cria `opt_outs` (RN-12) |
-| `/api/webhooks/stripe` | Stripe | `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.updated`, `customer.subscription.deleted` | Atualiza `subscriptions` (RN-16) |
+| `/api/webhooks/asaas` | Asaas (implementado) | `PAYMENT_*` (cobranças) | Normaliza (`asaas-events`), grava metadados em `webhook_events` e processa a fila via `apply_payment_event` (ver abaixo) |
 
 ## Jobs (pg_cron → route handler protegido por `CRON_SECRET`)
 
