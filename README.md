@@ -4,7 +4,7 @@ Gestão de reputação e avaliações para negócios locais: salões, barbearias
 
 O Anota.Ai envia, pelo WhatsApp do próprio estabelecimento, um pedido de avaliação no Google para cada cliente atendido, algumas horas depois do atendimento. O dono acompanha no painel quantas mensagens saíram, quantos clientes clicaram no link e quantas avaliações novas apareceram no Google.
 
-**Plano único:** R$ 29,90/mês ou R$ 250,00/ano · trial de 7 dias sem cartão.
+**Planos:** Essencial R$ 29,90/mês (20 mensagens) · Profissional R$ 59,90/mês (50 mensagens) · pacotes adicionais · trial de 7 dias e 10 mensagens, sem cartão.
 
 ## Estrutura
 

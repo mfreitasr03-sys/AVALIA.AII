@@ -7,7 +7,7 @@
 
 O Anota.Ai envia, pelo WhatsApp do próprio estabelecimento, um pedido de avaliação no Google para cada cliente atendido, X horas após o atendimento (padrão 2h), e mostra no painel quantas mensagens saíram, quantos clicaram e quantas avaliações novas apareceram.
 
-- **Plano único:** R$ 29,90/mês ou R$ 250,00/ano. Trial de 7 dias sem cartão.
+- **Planos:** Essencial R$ 29,90/mês (20 mensagens por ciclo) ou Profissional R$ 59,90/mês (50 mensagens por ciclo), com pacotes adicionais; trial de 7 dias e 10 mensagens, sem cartão. Detalhes em §4.3.
 - **Persona:** dono(a) de salão, barbearia, clínica de estética ou consultório odontológico, 1 a 3 unidades, 30–50 anos, não técnico, vive no WhatsApp, faturamento de R$ 15k–80k/mês, com perfil no Google (ou querendo ter).
 - **Promessa:** "Seu cliente recebe o pedido de avaliação sozinho, depois do atendimento. Sem você fazer nada."
 
@@ -170,7 +170,7 @@ Regras de acesso: sem sessão → `/login?next=...`; onboarding pendente → qua
 ### T07 — Planos e assinatura
 
 - Status: Em teste (faltam N dias), Ativa, Pagamento pendente, Expirada, Cancelada.
-- Planos: Mensal R$ 29,90 ou Anual R$ 250,00. "Assinar" abre o Stripe Checkout.
+- Planos: Essencial e Profissional (§4.3), saldo de créditos e compra de pacote. "Assinar" abre o checkout do provedor de pagamento.
 - Assinante: link para o portal do Stripe (trocar cartão, ver faturas, cancelar).
 
 ### T08 — Redirecionamento (`/r/[token]`)
@@ -201,6 +201,20 @@ Regras de acesso: sem sessão → `/login?next=...`; onboarding pendente → qua
 - **RN-15 — Contagem de avaliações:** job diário (6h) consulta a Places API e grava `review_snapshots` (total e nota). "Avaliações novas" no período = snapshot mais recente − snapshot do início do período. A marcação manual "avaliou" fica em `messages.reviewed_marked_at` e aparece à parte, sem somar ao delta.
 
 ### 4.3 Trial e cobrança
+
+- **RN-19 — Planos e créditos** (estrutura de dados pronta; consumo e cobrança nos próximos incrementos — até lá vale a RN-18):
+
+  | Plano | Preço | Créditos por ciclo | Pacote adicional |
+  | --- | --- | --- | --- |
+  | Essencial | R$ 29,90/mês | 20 | 5 mensagens por R$ 8,00 |
+  | Profissional | R$ 59,90/mês | 50 | 10 mensagens por R$ 10,00 |
+  | Trial | grátis, 7 dias | 10 | — |
+
+  - 1 crédito = 1 mensagem enviada. A cota acompanha o ciclo da assinatura e **não acumula** para o ciclo seguinte.
+  - Pacotes vencem **30 dias após a compra**.
+  - Upgrade, cobrança ou compra só com autorização do cliente. Quando os pacotes recorrentes tornarem o plano atual mais caro que o superior, o painel recomenda o upgrade (sem fazer nada sozinho).
+  - Os planos antigos (Mensal R$ 29,90 e Anual R$ 250,00) saem de venda; assinaturas existentes com esses planos ficam preservadas no histórico.
+  - Cada concessão de créditos tem origem (trial, ciclo, pacote, ajuste), validade e, quando paga, o pagamento que a gerou; cada consumo, estorno e expiração fica num livro só de inclusão. Um pagamento gera no máximo uma concessão.
 
 - **RN-16 — Ciclo da assinatura:** `trialing` (7 dias) → `active` ao pagar → `past_due` em falha de cobrança (Stripe tenta de novo por até 7 dias) → `canceled`. `expired` quando o trial acaba sem pagamento.
 - Envios funcionam em `trialing`, `active` e `past_due`. Em `expired` e `canceled`, novas mensagens ficam `paused_billing` e o painel fica em modo leitura.
