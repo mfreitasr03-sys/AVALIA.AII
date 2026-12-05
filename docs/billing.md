@@ -190,6 +190,28 @@ chama `recoverBillingEvents` (`lib/billing/recover-events.ts`): lotes de 25 por 
 - Fora da C4a: tela (C4b), troca de plano (C4c), cancelamento e reassinatura (C4d), pacotes (C4e), eventos de
   assinaturas anteriores pelo histórico (C4f).
 
+## Troca de plano agendada (C4b-1)
+
+`lib/billing/plan-change.ts` (sem tela):
+
+- `requestPlanChange(admin, provider, {businessId, plan, confirmUpgrade})`:
+  1. lê a assinatura no Asaas: **cartão é recusado** (`card_not_supported`) até a tokenização ser validada no sandbox;
+  2. `request_plan_change`: só assinatura `active`, sem pedido de cancelamento; **upgrade exige confirmação
+     explícita**; grava o pedido e `pending_plan` na mesma transação (lock da C3);
+  3. `syncPlanChange`: `PUT` do novo valor com `updatePendingPayments: true`.
+- Vigência: no próximo ciclo, sem cobrança proporcional. O novo plano só passa a ser o atual quando o pagamento com o
+  novo valor é confirmado (`apply_payment_event` da C3, que aceita o plano atual ou o `pending_plan`). Se o próximo
+  ciclo já estiver pago, aquela cobrança não muda e a troca vale no ciclo seguinte.
+- Cobrança paga nunca é alterada (o Asaas só atualiza pendentes; a verificação ignora as pagas).
+- `syncPlanChange` é repetível com segurança: reserva com token, `PUT` (idempotente), **leitura de confirmação**
+  (assinatura e todas as cobranças pendentes/vencidas com o valor-alvo). Só a leitura confirma (`done`); timeout,
+  rede, 5xx ou valor divergente ficam pendentes; recusa comprovada (400 com erros do Asaas, 401/403) → `failed`
+  (nova tentativa manual: `retry_plan_change_sync`). Cada tentativa fica em `subscription_plan_change_ops`.
+- Repetir o mesmo pedido devolve `duplicate` e só sincroniza o que ainda não foi confirmado.
+- `revertPlanChange`: só enquanto nenhuma cobrança com o novo valor foi paga — conferido no Asaas (mesmo antes do
+  evento chegar) e no banco; limpa `pending_plan` e devolve o valor anterior pelo mesmo mecanismo de sincronização.
+- Pendente: não há job que retome sincronizações pendentes; a repetição é feita chamando `syncPlanChange`.
+
 ## Conciliação de checkout `unconfirmed` (procedimento do operador)
 
 Regra fundamental: **uma busca vazia isolada não prova que a criação não ocorreu nem que não está em andamento.** O

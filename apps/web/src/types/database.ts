@@ -119,13 +119,60 @@ export type Database = {
           current_period_end: Timestamp | null;
           /** past_due: reserva de crédito permitida até aqui (tolerância de 7 dias). */
           grace_until: Timestamp | null;
-          /** Downgrade agendado para a próxima renovação. */
+          /** Plano agendado para a próxima cobrança (checkout da C4a ou troca de plano da C4b). */
           pending_plan: Plan | null;
           billing_provider: string;
           provider_customer_id: string | null;
           provider_subscription_id: string | null;
           canceled_at: Timestamp | null;
+          /** Pedido de cancelamento (gravado pela C4b-2); bloqueia a troca de plano. */
+          cancel_requested_at: Timestamp | null;
           updated_at: Timestamp;
+        };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      subscription_plan_changes: {
+        Row: {
+          id: string;
+          business_id: string;
+          billing_subscription_id: string;
+          provider: string;
+          provider_subscription_id: string;
+          from_plan: Plan;
+          to_plan: Plan;
+          direction: "upgrade" | "downgrade";
+          from_price_cents: number;
+          to_price_cents: number;
+          requested_by: string | null;
+          confirmed_at: Timestamp | null;
+          status: "requested" | "synced" | "applied" | "reverting" | "reverted";
+          sync_state: "pending" | "done" | "failed";
+          sync_token: string | null;
+          sync_locked_until: Timestamp | null;
+          sync_attempts: number;
+          last_sync_error: string | null;
+          created_at: Timestamp;
+          synced_at: Timestamp | null;
+          applied_at: Timestamp | null;
+          revert_requested_at: Timestamp | null;
+          reverted_at: Timestamp | null;
+          updated_at: Timestamp;
+        };
+        Insert: never; // só por request_plan_change
+        Update: never;
+        Relationships: [];
+      };
+      subscription_plan_change_ops: {
+        Row: {
+          id: number;
+          change_id: string;
+          kind: "apply" | "revert";
+          target_cents: number;
+          outcome: "done" | "uncertain" | "unavailable" | "refused" | "mismatch";
+          error: string | null;
+          created_at: Timestamp;
         };
         Insert: never;
         Update: never;
@@ -472,6 +519,43 @@ export type Database = {
         Args: { p_row_id: string; p_token: string; p_step: "customer" | "subscription" };
         Returns: "marked" | "already_marked" | "already_linked" | "lost" | "not_open";
       };
+      request_plan_change: {
+        Args: { p_business_id: string; p_plan: Plan; p_confirm_upgrade?: boolean; p_requested_by?: string | null };
+        Returns: {
+          status:
+            | "ok"
+            | "duplicate"
+            | "change_pending"
+            | "confirmation_required"
+            | "same_plan"
+            | "not_active"
+            | "cancel_requested"
+            | "not_linked"
+            | "unsupported_plan"
+            | "pending_plan_conflict"
+            | "unknown_business";
+          change_id: string | null;
+        }[];
+      };
+      revert_plan_change: {
+        Args: { p_business_id: string; p_change_id: string };
+        Returns: "ok" | "not_open" | "in_progress" | "new_value_paid" | "already_applied";
+      };
+      claim_plan_change_sync: {
+        Args: { p_change_id: string; p_lease_seconds?: number };
+        Returns: {
+          status: "claimed" | "in_progress" | "nothing";
+          sync_token: string | null;
+          provider_subscription_id: string | null;
+          target_cents: number | null;
+          kind: "apply" | "revert" | null;
+        }[];
+      };
+      finish_plan_change_sync: {
+        Args: { p_change_id: string; p_token: string; p_target_cents: number; p_outcome: "done" | "uncertain" | "unavailable" | "refused" | "mismatch"; p_error?: string | null };
+        Returns: "recorded" | "lost" | "stale";
+      };
+      retry_plan_change_sync: { Args: { p_change_id: string }; Returns: boolean };
       clear_checkout_creation: {
         Args: { p_row_id: string; p_step: "customer" | "subscription"; p_token?: string | null; p_confirm_absent?: boolean };
         Returns: "cleared" | "not_marked" | "lost" | "locked" | "too_recent" | "not_confirmed" | "not_open";

@@ -1,0 +1,196 @@
+-- Testes da troca de plano agendada (C4b-1). Rodado por scripts/test-db.sh.
+-- Chamada e conferência em comandos separados (um comando não vê o efeito da própria chamada).
+create function pg_temp.check(label text, ok boolean) returns void language plpgsql as $$
+begin
+  if not coalesce(ok, false) then raise exception 'FALHA: %', label; end if;
+  raise notice 'ok: %', label;
+end $$;
+create function pg_temp.expect_error(label text, stmt text, code text) returns void language plpgsql as $$
+begin
+  execute stmt;
+  raise exception 'FALHA: deveria falhar: %', label;
+exception
+  when others then
+    if sqlstate <> code then raise exception 'FALHA: % (esperado %, veio % — %)', label, code, sqlstate, sqlerrm; end if;
+    raise notice 'ok (recusado %): %', code, label;
+end $$;
+create function pg_temp.biz(tag text) returns uuid language sql stable as $$ select id from businesses where name = 'Plano ' || $1 $$;
+create function pg_temp.sub(tag text) returns subscriptions language sql stable as $$ select * from subscriptions where business_id = pg_temp.biz($1) $$;
+create function pg_temp.chg(tag text) returns subscription_plan_changes language sql stable as $$
+  select * from subscription_plan_changes where business_id = pg_temp.biz($1) order by created_at desc limit 1 $$;
+create function pg_temp.ops(tag text) returns bigint language sql stable as $$
+  select count(*) from subscription_plan_change_ops o join subscription_plan_changes c on c.id = o.change_id where c.business_id = pg_temp.biz($1) $$;
+create temp table r (tag text, status text, change_id uuid);
+grant all on r to service_role;
+create function pg_temp.req(tag text, plan plan_t, confirm boolean default false) returns void language sql as $$
+  insert into r select $1, x.* from request_plan_change(pg_temp.biz($1), $2, $3) x $$;
+create function pg_temp.last(tag text) returns r language sql stable as $$ select * from r where r.tag = $1 order by ctid desc limit 1 $$;
+create temp table cl (tag text, status text, token uuid, sub text, target int, kind text);
+grant all on cl to service_role;
+create function pg_temp.claim(tag text) returns void language sql as $$
+  insert into cl select $1, x.* from claim_plan_change_sync((pg_temp.chg($1)).id) x $$;
+create function pg_temp.lastc(tag text) returns cl language sql stable as $$ select * from cl where cl.tag = $1 order by ctid desc limit 1 $$;
+
+-- ---------------------------------------------------------------- preparação (dono do banco)
+insert into auth.users values
+  ('00000000-0000-0000-0000-0000000005b1', '{"business_name":"Plano A"}'),   -- essencial ativo
+  ('00000000-0000-0000-0000-0000000005b2', '{"business_name":"Plano B"}'),   -- profissional ativo
+  ('00000000-0000-0000-0000-0000000005b3', '{"business_name":"Plano C"}'),   -- trial
+  ('00000000-0000-0000-0000-0000000005b4', '{"business_name":"Plano D"}'),   -- ativo com cancelamento pedido
+  ('00000000-0000-0000-0000-0000000005b5', '{"business_name":"Plano E"}');   -- ativo sem vínculo
+do $$
+declare t text; p plan_t;
+begin
+  foreach t in array array['A', 'B', 'D'] loop
+    p := case when t = 'B' then 'profissional' else 'essencial' end;
+    insert into billing_subscriptions (business_id, provider, plan, provider_customer_id, provider_subscription_id, status, linked_at)
+    values (pg_temp.biz(t), 'asaas', p, 'cus_pc_' || t, 'sub_pc_' || t, 'active', now());
+    update subscriptions set status = 'active', plan = p, billing_provider = 'asaas', provider_customer_id = 'cus_pc_' || t,
+           provider_subscription_id = 'sub_pc_' || t, current_period_start = now() - interval '5 days', current_period_end = now() + interval '25 days'
+     where business_id = pg_temp.biz(t);
+  end loop;
+end $$;
+update subscriptions set cancel_requested_at = now() where business_id = pg_temp.biz('D');
+update subscriptions set status = 'active', plan = 'essencial' where business_id = pg_temp.biz('E');
+
+-- ================================================================ pedido
+set role service_role;
+select pg_temp.req('C', 'profissional', true);
+select pg_temp.check('assinatura não ativa (trial) → not_active', (pg_temp.last('C')).status = 'not_active' and pg_temp.chg('C') is null);
+select pg_temp.req('D', 'profissional', true);
+select pg_temp.check('cancelamento pedido → cancel_requested', (pg_temp.last('D')).status = 'cancel_requested' and pg_temp.chg('D') is null);
+select pg_temp.req('E', 'profissional', true);
+select pg_temp.check('sem assinatura vinculada → not_linked', (pg_temp.last('E')).status = 'not_linked');
+select pg_temp.req('A', 'essencial');
+select pg_temp.check('mesmo plano → same_plan', (pg_temp.last('A')).status = 'same_plan');
+
+select pg_temp.req('A', 'profissional', false);
+select pg_temp.check('upgrade sem confirmação → confirmation_required, nada gravado',
+  (pg_temp.last('A')).status = 'confirmation_required' and pg_temp.chg('A') is null and (pg_temp.sub('A')).pending_plan is null);
+select pg_temp.req('A', 'profissional', true);
+select pg_temp.check('upgrade confirmado → ok, pedido requested/upgrade com confirmação e preços do catálogo',
+  (pg_temp.last('A')).status = 'ok' and (pg_temp.chg('A')).id = (pg_temp.last('A')).change_id
+  and (pg_temp.chg('A')).status = 'requested' and (pg_temp.chg('A')).direction = 'upgrade'
+  and (pg_temp.chg('A')).confirmed_at is not null and (pg_temp.chg('A')).sync_state = 'pending'
+  and (pg_temp.chg('A')).from_price_cents = 2990 and (pg_temp.chg('A')).to_price_cents = 5990
+  and (pg_temp.chg('A')).provider_subscription_id = 'sub_pc_A');
+select pg_temp.check('upgrade: pending_plan gravado; plano atual intacto (só muda com o pagamento)',
+  (pg_temp.sub('A')).pending_plan = 'profissional' and (pg_temp.sub('A')).plan = 'essencial');
+select pg_temp.req('A', 'profissional', true);
+select pg_temp.check('mesma solicitação repetida → duplicate, mesmo pedido, nada novo',
+  (pg_temp.last('A')).status = 'duplicate' and (pg_temp.last('A')).change_id = (pg_temp.chg('A')).id
+  and (select count(*) from subscription_plan_changes where business_id = pg_temp.biz('A')) = 1 and pg_temp.ops('A') = 0);
+select pg_temp.req('B', 'essencial');
+select pg_temp.check('downgrade sem confirmação → ok (confirmação só é exigida no upgrade)',
+  (pg_temp.last('B')).status = 'ok' and (pg_temp.chg('B')).direction = 'downgrade' and (pg_temp.chg('B')).confirmed_at is null
+  and (pg_temp.sub('B')).pending_plan = 'essencial' and (pg_temp.sub('B')).plan = 'profissional');
+reset role;
+select pg_temp.expect_error('segundo pedido em aberto no mesmo negócio (índice)',
+  $q$insert into subscription_plan_changes (business_id, billing_subscription_id, provider, provider_subscription_id, from_plan, to_plan, direction, from_price_cents, to_price_cents)
+     select business_id, billing_subscription_id, provider, provider_subscription_id, to_plan, from_plan, 'downgrade', to_price_cents, from_price_cents from subscription_plan_changes where business_id = pg_temp.biz('A')$q$, '23505');
+select pg_temp.expect_error('dados do pedido não mudam', $q$update subscription_plan_changes set to_price_cents = 1 where business_id = pg_temp.biz('A')$q$, '23514');
+
+-- ================================================================ sincronização (reserva + fencing)
+set role service_role;
+select pg_temp.claim('A');
+select pg_temp.check('claim: token, assinatura e alvo = novo preço (apply)',
+  (pg_temp.lastc('A')).status = 'claimed' and (pg_temp.lastc('A')).token is not null
+  and (pg_temp.lastc('A')).sub = 'sub_pc_A' and (pg_temp.lastc('A')).target = 5990 and (pg_temp.lastc('A')).kind = 'apply');
+select pg_temp.claim('A');
+select pg_temp.check('segunda sincronização concorrente → in_progress', (pg_temp.lastc('A')).status = 'in_progress');
+select pg_temp.check('finish com token errado → lost', finish_plan_change_sync((pg_temp.chg('A')).id, gen_random_uuid(), 5990, 'done') = 'lost');
+select pg_temp.check('revert com sincronização em curso → in_progress', revert_plan_change(pg_temp.biz('A'), (pg_temp.chg('A')).id) = 'in_progress');
+select finish_plan_change_sync((pg_temp.chg('A')).id, (select token from cl where tag = 'A' and status = 'claimed' order by ctid desc limit 1), 5990, 'uncertain', 'uncertain') as res \gset f1_
+select pg_temp.check('timeout (uncertain) registrado, NÃO vira sucesso: continua requested/pending, reserva liberada',
+  :'f1_res' = 'recorded' and (pg_temp.chg('A')).status = 'requested' and (pg_temp.chg('A')).sync_state = 'pending'
+  and (pg_temp.chg('A')).sync_token is null and pg_temp.ops('A') = 1);
+select pg_temp.claim('A');
+select finish_plan_change_sync((pg_temp.chg('A')).id, (pg_temp.lastc('A')).token, 5990, 'done') as res \gset f2_
+select pg_temp.check('nova tentativa confirmada → synced; tentativas registradas',
+  :'f2_res' = 'recorded' and (pg_temp.chg('A')).status = 'synced' and (pg_temp.chg('A')).sync_state = 'done'
+  and (pg_temp.chg('A')).synced_at is not null and (pg_temp.chg('A')).sync_attempts = 2 and pg_temp.ops('A') = 2);
+select pg_temp.claim('A');
+select pg_temp.check('já confirmado → nothing (repetição não gera operação)', (pg_temp.lastc('A')).status = 'nothing' and pg_temp.ops('A') = 2);
+reset role;
+
+-- recusa definitiva → failed; só sai com nova tentativa manual
+set role service_role;
+select pg_temp.claim('B');
+select finish_plan_change_sync((pg_temp.chg('B')).id, (pg_temp.lastc('B')).token, 2990, 'refused', 'rejected (HTTP 400)');
+select pg_temp.check('recusa → failed', (pg_temp.chg('B')).sync_state = 'failed' and (pg_temp.chg('B')).status = 'requested');
+select pg_temp.claim('B');
+select pg_temp.check('failed não é reservado automaticamente', (pg_temp.lastc('B')).status = 'nothing');
+select pg_temp.check('retry manual libera', retry_plan_change_sync((pg_temp.chg('B')).id));
+select pg_temp.claim('B');
+select pg_temp.check('após retry: reservado de novo', (pg_temp.lastc('B')).status = 'claimed');
+select finish_plan_change_sync((pg_temp.chg('B')).id, (pg_temp.lastc('B')).token, 2990, 'done');
+reset role;
+
+-- ================================================================ aplicação pelo pagamento (trigger)
+update subscriptions set plan = 'profissional', pending_plan = null where business_id = pg_temp.biz('A');
+select pg_temp.check('novo plano atual (pagamento confirmado) → pedido applied',
+  (pg_temp.chg('A')).status = 'applied' and (pg_temp.chg('A')).applied_at is not null);
+set role service_role;
+select pg_temp.check('reversão depois de aplicado → already_applied', revert_plan_change(pg_temp.biz('A'), (pg_temp.chg('A')).id) = 'already_applied');
+reset role;
+
+-- ================================================================ reversão
+-- B (downgrade synced): reverter antes de pagar o novo valor
+set role service_role;
+select revert_plan_change(pg_temp.biz('B'), (pg_temp.chg('B')).id) as res \gset v1_
+select pg_temp.check('reversão antes do pagamento → reverting, pending_plan limpo, sincronização pendente',
+  :'v1_res' = 'ok' and (pg_temp.chg('B')).status = 'reverting' and (pg_temp.chg('B')).sync_state = 'pending'
+  and (pg_temp.sub('B')).pending_plan is null and (pg_temp.sub('B')).plan = 'profissional');
+select pg_temp.claim('B');
+select pg_temp.check('reversão: alvo = preço anterior (revert)', (pg_temp.lastc('B')).target = 5990 and (pg_temp.lastc('B')).kind = 'revert');
+select finish_plan_change_sync((pg_temp.chg('B')).id, (pg_temp.lastc('B')).token, 5990, 'done');
+select pg_temp.check('reversão confirmada → reverted', (pg_temp.chg('B')).status = 'reverted' and (pg_temp.chg('B')).reverted_at is not null);
+select pg_temp.req('B', 'essencial');
+select pg_temp.check('depois de revertido, novo pedido é aceito', (pg_temp.last('B')).status = 'ok' and (pg_temp.last('B')).change_id <> (select change_id from r where tag = 'B' order by ctid limit 1));
+reset role;
+-- B: pagamento com o novo valor já registrado → reversão recusada
+insert into payments (business_id, provider, provider_payment_id, kind, plan, amount_cents, status, period_start, period_end, paid_at)
+values (pg_temp.biz('B'), 'asaas', 'pay_B_new', 'subscription', 'essencial', 2990, 'paid', now() + interval '25 days', now() + interval '55 days', now());
+set role service_role;
+select pg_temp.check('reversão depois do pagamento do novo valor → new_value_paid, nada muda',
+  revert_plan_change(pg_temp.biz('B'), (pg_temp.chg('B')).id) = 'new_value_paid');
+select pg_temp.check('pedido continua aberto e pending_plan intacto', (pg_temp.chg('B')).status = 'requested' and (pg_temp.sub('B')).pending_plan = 'essencial');
+reset role;
+-- Resultado de sincronização antiga depois de reversão: descartado (stale) e registrado
+set role service_role;
+select pg_temp.req('D', 'profissional', true); -- ainda bloqueado
+reset role;
+update subscriptions set cancel_requested_at = null where business_id = pg_temp.biz('D');
+set role service_role;
+select pg_temp.req('D', 'profissional', true);
+select pg_temp.claim('D');
+reset role;
+create temp table old_tok as select (pg_temp.lastc('D')).token as t;
+grant all on old_tok to service_role;
+update subscription_plan_changes set sync_locked_until = now() - interval '1 second' where business_id = pg_temp.biz('D');
+set role service_role;
+select revert_plan_change(pg_temp.biz('D'), (pg_temp.chg('D')).id);
+select pg_temp.check('sincronização antiga após reversão → lost (token invalidado), nada aplicado',
+  finish_plan_change_sync((pg_temp.chg('D')).id, (select t from old_tok), 5990, 'done') = 'lost' and (pg_temp.chg('D')).status = 'reverting');
+select pg_temp.claim('D');
+select finish_plan_change_sync((pg_temp.chg('D')).id, (pg_temp.lastc('D')).token, 5990, 'done') as res \gset s1_
+select pg_temp.check('resultado com alvo antigo durante reversão → stale (registrado, sem efeito)',
+  :'s1_res' = 'stale' and (pg_temp.chg('D')).status = 'reverting' and (pg_temp.chg('D')).sync_state = 'pending');
+reset role;
+
+-- ---------------------------------------------------------------- permissões
+set role authenticated;
+set request.jwt.claim.sub = '00000000-0000-0000-0000-0000000005b1';
+select pg_temp.expect_error('dono pede troca direto', $q$select * from request_plan_change(pg_temp.biz('A'), 'essencial', true)$q$, '42501');
+select pg_temp.expect_error('dono reverte direto', $q$select revert_plan_change(pg_temp.biz('A'), gen_random_uuid())$q$, '42501');
+select pg_temp.expect_error('dono reserva sincronização', $q$select * from claim_plan_change_sync(gen_random_uuid())$q$, '42501');
+select pg_temp.expect_error('dono registra resultado', $q$select finish_plan_change_sync(gen_random_uuid(), gen_random_uuid(), 1, 'done')$q$, '42501');
+select pg_temp.expect_error('dono lê histórico', $q$select * from subscription_plan_changes$q$, '42501');
+select pg_temp.expect_error('dono lê operações', $q$select * from subscription_plan_change_ops$q$, '42501');
+reset role;
+set role anon;
+select pg_temp.expect_error('anon pede troca', $q$select * from request_plan_change(gen_random_uuid(), 'essencial', true)$q$, '42501');
+reset role;
+set role service_role;
+select pg_temp.expect_error('service_role não grava pedido direto', $q$update subscription_plan_changes set status = 'applied'$q$, '42501');
+reset role;

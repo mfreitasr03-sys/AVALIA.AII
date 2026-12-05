@@ -62,6 +62,14 @@ if [ -f "$ROOT/supabase/tests/subscribe.sql" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Troca de plano agendada (C4b-1)
+# ---------------------------------------------------------------------------
+if [ -f "$ROOT/supabase/tests/plan_changes.sql" ]; then
+  echo "== troca de plano"
+  $PSQL -f "$ROOT/supabase/tests/plan_changes.sql"
+fi
+
+# ---------------------------------------------------------------------------
 # Envio incerto: send_uncertain só sai com confirmação
 # ---------------------------------------------------------------------------
 if [ -f "$ROOT/supabase/tests/uncertain.sql" ]; then
