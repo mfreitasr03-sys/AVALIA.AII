@@ -129,6 +129,7 @@ Implementado: `GET|POST /api/jobs/billing-events` com `Authorization: Bearer <CR
 | Eventos financeiros | a cada 5 min | `/api/jobs/billing-events` | Retoma pendentes de `webhook_events` (C3d, `docs/billing.md`) |
 | Avaliações | diário, 6h | `/api/jobs/reviews` | Grava `review_snapshots` (RN-15) |
 | Trial | diário, 9h | `/api/jobs/trial` | Avisos dos dias 5 e 7; marca `expired` (RN-16) |
-| Limpeza | diário, 3h | `/api/jobs/cleanup` | `skipped_stale` (> 72h), apaga `click_events` > 90 dias, contas excluídas há 30 dias |
+| Retenção de cliques | diário, 3h17 (Brasília) | pg_cron → `purge_click_events()` (implementado; `supabase/cron/schedule-cleanup.sql`) | Apaga `click_events` com mais de 90 dias (LGPD) |
+| Limpeza | diário, 3h | `/api/jobs/cleanup` (planejado) | `skipped_stale` (> 72h) e contas excluídas há 30 dias |
 
 O worker de envio deve pegar mensagens com `select … for update skip locked` para não enviar a mesma mensagem duas vezes se duas execuções se sobrepuserem.
