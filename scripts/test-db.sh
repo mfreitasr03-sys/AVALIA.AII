@@ -54,6 +54,14 @@ if [ -f "$ROOT/supabase/tests/billing_events.sql" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Início da assinatura e elegibilidade por tipo de crédito (C4a)
+# ---------------------------------------------------------------------------
+if [ -f "$ROOT/supabase/tests/subscribe.sql" ]; then
+  echo "== início da assinatura e elegibilidade de créditos"
+  $PSQL -f "$ROOT/supabase/tests/subscribe.sql"
+fi
+
+# ---------------------------------------------------------------------------
 # Envio incerto: send_uncertain só sai com confirmação
 # ---------------------------------------------------------------------------
 if [ -f "$ROOT/supabase/tests/uncertain.sql" ]; then

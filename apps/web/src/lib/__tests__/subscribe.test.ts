@@ -1,0 +1,115 @@
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+const { startSubscription, payerSchema } = await import("@/lib/billing/subscribe");
+const { BillingError } = await import("@/lib/billing/types");
+
+type Rpc = (name: string, args: Record<string, unknown>) => { data: unknown; error: { code: string } | null };
+
+const BEGIN_OK = { status: "ok", row_id: "row-1", provider_customer_id: null, provider_subscription_id: null, first_due_date: "2026-12-12" };
+function fakeAdmin(rpc: Partial<Record<string, Rpc>> = {}) {
+  const calls: { name: string; args: Record<string, unknown> }[] = [];
+  const admin = {
+    rpc: async (name: string, args: Record<string, unknown>) => {
+      calls.push({ name, args });
+      const handler = rpc[name];
+      if (handler) return handler(name, args);
+      if (name === "begin_subscription_checkout") return { data: [BEGIN_OK], error: null };
+      if (name === "link_billing_subscription") return { data: "linked", error: null };
+      throw new Error(`rpc inesperada ${name}`);
+    },
+  };
+  return { admin: admin as never, calls };
+}
+
+const sub = (over: Record<string, unknown> = {}) => ({
+  id: "sub_1", customerId: "cus_1", status: "active", amountCents: 2990, cycle: "monthly", method: "pix",
+  nextDueDate: "2026-12-12", externalReference: "row-1", deleted: false, ...over,
+});
+function fakeProvider(over: Record<string, unknown> = {}) {
+  return {
+    name: "fake",
+    findCustomerByExternalReference: vi.fn(async () => null),
+    createCustomer: vi.fn(async () => ({ id: "cus_1", externalReference: "biz", deleted: false })),
+    findSubscriptionByExternalReference: vi.fn(async () => null),
+    createSubscription: vi.fn(async () => sub()),
+    listSubscriptionCharges: vi.fn(async () => [{ id: "pay_1", deleted: false, checkoutUrl: "https://asaas.test/i/pay_1" }]),
+    ...over,
+  };
+}
+const input = { businessId: "biz", plan: "essencial" as const, method: "pix" as const, payer: { name: "Ana Souza", document: "123.456.789-09" } };
+const run = (provider: ReturnType<typeof fakeProvider>, admin = fakeAdmin().admin) => startSubscription(admin, () => provider as never, input);
+
+describe("startSubscription (C4a)", () => {
+  it("pagador: documento normalizado (só dígitos, 11 ou 14); inválido recusado sem tocar no banco", async () => {
+    expect(payerSchema.parse({ name: "Ana", document: "12.345.678/0001-90" }).document).toBe("12345678000190");
+    const { admin, calls } = fakeAdmin();
+    expect(await startSubscription(admin, () => fakeProvider() as never, { ...input, payer: { name: "Ana", document: "1234" } })).toEqual({
+      status: "refused",
+      reason: "invalid_payer",
+    });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("caminho feliz: valor do catálogo, referência = linha, vencimento do banco; cliente vinculado antes da assinatura", async () => {
+    const provider = fakeProvider();
+    const { admin, calls } = fakeAdmin();
+    expect(await run(provider, admin)).toEqual({ status: "checkout", subscriptionRowId: "row-1", checkoutUrl: "https://asaas.test/i/pay_1", dueDate: "2026-12-12" });
+    expect(provider.createCustomer).toHaveBeenCalledWith(expect.objectContaining({ document: "12345678909", externalReference: "biz" }));
+    expect(provider.createSubscription).toHaveBeenCalledWith(
+      expect.objectContaining({ customerId: "cus_1", amountCents: 2990, method: "pix", nextDueDate: "2026-12-12", externalReference: "row-1" }),
+    );
+    expect(calls.map((c) => [c.name, c.args.p_subscription_id ?? null])).toEqual([
+      ["begin_subscription_checkout", null],
+      ["link_billing_subscription", null],
+      ["link_billing_subscription", "sub_1"],
+    ]);
+  });
+
+  it("recusa do banco é repassada (already_subscribed, provider_conflict...)", async () => {
+    const { admin } = fakeAdmin({ begin_subscription_checkout: () => ({ data: [{ ...BEGIN_OK, status: "provider_conflict" }], error: null }) });
+    const provider = fakeProvider();
+    expect(await run(provider, admin)).toEqual({ status: "refused", reason: "provider_conflict" });
+    expect(provider.createCustomer).not.toHaveBeenCalled();
+  });
+
+  it("assinatura encontrada pela referência com outro cliente ou outro valor → conflict, nada vinculado", async () => {
+    for (const other of [{ customerId: "cus_X" }, { amountCents: 5990 }]) {
+      const { admin, calls } = fakeAdmin();
+      const provider = fakeProvider({ findSubscriptionByExternalReference: vi.fn(async () => sub(other)) });
+      expect(await run(provider, admin)).toMatchObject({ status: "conflict", step: "subscription" });
+      expect(provider.createSubscription).not.toHaveBeenCalled();
+      expect(calls.filter((c) => c.args.p_subscription_id)).toHaveLength(0);
+    }
+  });
+
+  it("recusa do Asaas (rejected/auth) → conflict; indisponível → retry; mais de um cliente com a referência → conflict", async () => {
+    const rejected = fakeProvider({ createCustomer: vi.fn(async () => { throw new BillingError("x", "rejected", 400); }) });
+    expect(await run(rejected)).toMatchObject({ status: "conflict", step: "customer", reason: "rejected (HTTP 400)" });
+    const down = fakeProvider({ findCustomerByExternalReference: vi.fn(async () => { throw new BillingError("x", "unavailable", 503); }) });
+    expect(await run(down)).toMatchObject({ status: "retry", step: "customer" });
+    const dup = fakeProvider({ findCustomerByExternalReference: vi.fn(async () => { throw new BillingError("x", "conflict"); }) });
+    expect(await run(dup)).toMatchObject({ status: "conflict", step: "customer" });
+  });
+
+  it("criação incerta nunca é repetida na mesma chamada", async () => {
+    const provider = fakeProvider({ createSubscription: vi.fn(async () => { throw new BillingError("x", "uncertain"); }) });
+    expect(await run(provider)).toMatchObject({ status: "retry", step: "subscription" });
+    expect(provider.createSubscription).toHaveBeenCalledTimes(1);
+    expect(provider.findSubscriptionByExternalReference).toHaveBeenCalledTimes(2); // antes e depois da tentativa
+  });
+
+  it("vínculo recusado (conflict) → conflict; erro do banco → retry", async () => {
+    const conflict = fakeAdmin({ link_billing_subscription: () => ({ data: "conflict", error: null }) });
+    expect(await run(fakeProvider(), conflict.admin)).toMatchObject({ status: "conflict", step: "link_customer" });
+    const down = fakeAdmin({ link_billing_subscription: () => ({ data: null, error: { code: "08006" } }) });
+    expect(await run(fakeProvider(), down.admin)).toMatchObject({ status: "retry", step: "link_customer" });
+  });
+
+  it("provedor sem configuração → conflict sem requisições", async () => {
+    const { admin } = fakeAdmin();
+    const err = Object.assign(new Error("ASAAS_API_KEY"), { name: "MissingConfigError" });
+    const res = await startSubscription(admin, () => { throw err; }, input);
+    expect(res).toMatchObject({ status: "conflict", reason: "ASAAS_API_KEY" });
+  });
+});
