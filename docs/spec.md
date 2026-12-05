@@ -219,10 +219,10 @@ Regras de acesso: sem sessão → `/login?next=...`; onboarding pendente → qua
   - A RN-18 (500/mês) continua como proteção contra abuso.
   - Cada concessão de créditos tem origem (trial, ciclo, pacote, ajuste), validade e, quando paga, o pagamento que a gerou; cada consumo, estorno e expiração fica num livro só de inclusão. Um pagamento gera no máximo uma concessão.
 
-- **RN-16 — Ciclo da assinatura:** `trialing` (7 dias) → `active` ao pagar → `past_due` em falha de cobrança (Stripe tenta de novo por até 7 dias) → `canceled`. `expired` quando o trial acaba sem pagamento.
-- Envios funcionam em `trialing`, `active` e `past_due`. Em `expired` e `canceled`, novas mensagens ficam `paused_billing` e o painel fica em modo leitura.
+- **RN-16 — Ciclo da assinatura:** `trialing` (7 dias) → `active` ao pagar → `past_due` quando a cobrança vence, com tolerância de 7 dias a partir do vencimento (sem cota nova) → `canceled`. `expired` quando o trial acaba sem pagamento.
+- Envios funcionam em `trialing` (até o fim do trial), `active` e `past_due` (só dentro da tolerância, com o saldo que já existe). Em `expired` e `canceled`, novas mensagens ficam `paused_billing` e o painel fica em modo leitura.
 - Ao assinar, mensagens `paused_billing` com menos de 72h voltam para a fila; as mais antigas viram `skipped_stale`.
-- Os webhooks do Stripe são a única fonte de verdade do status da assinatura.
+- Os eventos de pagamento do provedor (Asaas), aplicados por `apply_payment_event`, são a única fonte de verdade do status da assinatura.
 
 ### 4.4 LGPD
 

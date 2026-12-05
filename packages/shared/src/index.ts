@@ -46,7 +46,7 @@ export const LEDGER_ENTRY_TYPES = ["grant", "consume", "refund", "expire", "revo
 export type LedgerEntryType = (typeof LEDGER_ENTRY_TYPES)[number];
 export const PAYMENT_KINDS = ["subscription", "pack"] as const;
 export type PaymentKind = (typeof PAYMENT_KINDS)[number];
-export const PAYMENT_STATUSES = ["pending", "paid", "failed", "refunded", "canceled"] as const;
+export const PAYMENT_STATUSES = ["pending", "overdue", "paid", "failed", "refunded", "canceled"] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
 export const SEND_RULES = {

@@ -11,6 +11,7 @@ import type {
   MessageStatus,
   PaymentKind,
   PaymentStatus,
+  Plan,
   Segment,
   SubscriptionPlan,
   SubscriptionStatus,
@@ -116,6 +117,10 @@ export type Database = {
           trial_ends_at: Timestamp;
           current_period_start: Timestamp | null;
           current_period_end: Timestamp | null;
+          /** past_due: reserva de crédito permitida até aqui (tolerância de 7 dias). */
+          grace_until: Timestamp | null;
+          /** Downgrade agendado para a próxima renovação. */
+          pending_plan: Plan | null;
           billing_provider: string;
           provider_customer_id: string | null;
           provider_subscription_id: string | null;
@@ -383,6 +388,25 @@ export type Database = {
         Returns: "reserved" | "already_reserved" | "test" | "ineligible" | "no_credit";
       };
       release_credit: { Args: { p_message_id: string }; Returns: "released" | "lost" | "none" };
+      plan_credits: { Args: { p_plan: string }; Returns: number | null };
+      apply_payment_event: {
+        Args: {
+          p_provider: string;
+          p_event: "confirmed" | "overdue" | "refunded" | "canceled";
+          p_provider_payment_id: string;
+          p_business_id: string;
+          p_kind: PaymentKind;
+          p_plan: Plan;
+          p_amount_cents: number;
+          p_credits?: number | null;
+          p_period_start?: Timestamp | null;
+          p_period_end?: Timestamp | null;
+          p_provider_subscription_id?: string | null;
+          p_occurred_at?: Timestamp | null;
+        };
+        /** applied | duplicate | ignored_stale | rejected_<motivo> | reconcile_<motivo> */
+        Returns: string;
+      };
       get_whatsapp_credentials: { Args: { p_business_id: string }; Returns: { instance_id: string; token: string }[] };
       claim_due_messages: {
         Args: { p_limit?: number };
