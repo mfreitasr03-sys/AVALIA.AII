@@ -319,7 +319,9 @@ describeIfDb("início da assinatura (C4a)", () => {
     const posts = countPosts("/customers");
     expect(await subscribe(biz)).toMatchObject({ status: "unconfirmed", step: "customer" });
     expect(countPosts("/customers")).toBe(posts); // nenhuma segunda criação
-    expect(await sql("select clear_checkout_creation($1, 'customer') as r", [rowId])).toEqual([{ r: "cleared" }]); // após conferir no Asaas
+    expect(await sql("select clear_checkout_creation($1, 'customer', null, true) as r", [rowId])).toEqual([{ r: "too_recent" }]);
+    await sql("update billing_subscriptions set customer_create_started_at = now() - interval '2 hours' where id = $1", [rowId]);
+    expect(await sql("select clear_checkout_creation($1, 'customer', null, true) as r", [rowId])).toEqual([{ r: "cleared" }]); // após conferir no Asaas
     expect((await subscribe(biz)).status).toBe("checkout");
     expect(asaas.customers.filter((c) => c.externalReference === biz)).toHaveLength(1);
     expect((await state(biz)).rows.map((r) => r.id)).toEqual([rowId]); // mesma linha pending reaproveitada
@@ -345,7 +347,9 @@ describeIfDb("início da assinatura (C4a)", () => {
     const posts = countPosts("/subscriptions");
     expect(await subscribe(biz)).toMatchObject({ status: "unconfirmed", step: "subscription" });
     expect(countPosts("/subscriptions")).toBe(posts);
-    expect(await sql("select clear_checkout_creation($1, 'subscription') as r", [rows[0]!.id])).toEqual([{ r: "cleared" }]);
+    expect(await sql("select clear_checkout_creation($1, 'subscription') as r", [rows[0]!.id])).toEqual([{ r: "not_confirmed" }]);
+    await sql("update billing_subscriptions set subscription_create_started_at = now() - interval '2 hours' where id = $1", [rows[0]!.id]);
+    expect(await sql("select clear_checkout_creation($1, 'subscription', null, true) as r", [rows[0]!.id])).toEqual([{ r: "cleared" }]);
     expect(await subscribe(biz)).toMatchObject({ status: "checkout", subscriptionRowId: rows[0]!.id });
     expect(asaas.subscriptions.filter((s) => s.externalReference === rows[0]!.id)).toHaveLength(1);
   });
@@ -429,6 +433,59 @@ describeIfDb("início da assinatura (C4a)", () => {
     expect(invalid).toEqual({ status: "refused", reason: "invalid_payer" });
     await sql("update subscriptions set status = 'active', plan = 'essencial' where business_id = $1", [biz]);
     expect(await subscribe(biz)).toMatchObject({ status: "refused", reason: "already_subscribed" });
+  });
+
+  it("respostas que não comprovam recusa (429, 400 sem erros do Asaas, 404, 409) preservam o marcador: sem segunda criação", async () => {
+    for (const [status, body] of [
+      [429, ""],
+      [400, "Bad Request"],
+      [404, ""],
+      [409, JSON.stringify({ errors: [{ code: "conflict" }] })],
+    ] as const) {
+      const biz = await newBusiness();
+      const orig = globalThis.fetch;
+      let answered = false;
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (!answered && url.origin === ASAAS_ORIGIN && url.pathname === "/v3/subscriptions" && init?.method === "POST") {
+          answered = true;
+          return new Response(body, { status });
+        }
+        return orig(input, init);
+      }) as typeof fetch;
+      try {
+        expect(await subscribe(biz)).toMatchObject({ status: "unconfirmed", step: "subscription" });
+      } finally {
+        globalThis.fetch = orig;
+      }
+      const [row] = await sql<{ m: Date | null }>("select subscription_create_started_at as m from billing_subscriptions where business_id = $1", [biz]);
+      expect(row!.m, `HTTP ${status}`).not.toBeNull();
+      const posts = countPosts("/subscriptions");
+      expect(await subscribe(biz)).toMatchObject({ status: "unconfirmed", step: "subscription" });
+      expect(countPosts("/subscriptions")).toBe(posts);
+    }
+  });
+
+  it("recusa de autenticação (401) na criação do cliente limpa o marcador", async () => {
+    const biz = await newBusiness();
+    const orig = globalThis.fetch;
+    let answered = false;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (!answered && url.origin === ASAAS_ORIGIN && url.pathname === "/v3/customers" && init?.method === "POST") {
+        answered = true;
+        return new Response("", { status: 401 });
+      }
+      return orig(input, init);
+    }) as typeof fetch;
+    try {
+      expect(await subscribe(biz)).toMatchObject({ status: "conflict", step: "customer" });
+    } finally {
+      globalThis.fetch = orig;
+    }
+    const [row] = await sql<{ m: Date | null }>("select customer_create_started_at as m from billing_subscriptions where business_id = $1", [biz]);
+    expect(row!.m).toBeNull();
+    expect((await subscribe(biz)).status).toBe("checkout");
   });
 
   it("criação externa ainda em andamento quando o lease vence: B não cria; A conclui sem gravar (lost); C recupera sem duplicar", async () => {

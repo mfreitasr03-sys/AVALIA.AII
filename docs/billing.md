@@ -166,13 +166,20 @@ chama `recoverBillingEvents` (`lib/billing/recover-events.ts`): lotes de 25 por 
   - busca pela referência encontra → usa e vincula (o vínculo limpa o marcador);
   - busca vazia e marcador já gravado (tentativa anterior sem confirmação, interrompida ou ainda em andamento)
     → **não cria**: `unconfirmed`;
-  - criação respondida com HTTP 4xx (recusa definitiva) → marcador limpo; nova tentativa pode criar;
-  - timeout, falha de rede, 5xx, resposta ilegível ou erro inesperado → procura de novo; sem achar → `unconfirmed`
-    (marcador mantido).
+  - recusa **comprovada** → marcador limpo; nova tentativa pode criar. Só contam: HTTP 400 com erros de validação do
+    Asaas (`errors[].code`) e HTTP 401/403;
+  - qualquer outro resultado → procura de novo; sem achar → `unconfirmed` (marcador mantido): 429 (pode vir de camada
+    intermediária), 404, 408, 409, 422, outros 4xx, 400 sem erros do Asaas, 5xx, timeout, falha de rede, resposta
+    ilegível ou erro inesperado.
 - `unconfirmed` é recuperável: novas chamadas só consultam e vinculam quando o recurso aparecer na busca. Se nunca
-  aparecer (a criação de fato não ocorreu), a liberação é **manual**: conferir no painel do Asaas que não existe
-  cliente/assinatura com a referência e executar `select clear_checkout_creation('<id da linha>', 'customer' | 'subscription');`
-  (só funciona sem reserva vigente).
+  aparecer (a criação de fato não ocorreu), a liberação é **manual** e exige, cumulativamente:
+  1. conferir no painel do Asaas que não existe cliente (referência = `business_id`) ou assinatura (referência = id da
+     linha) nem cobrança dessa assinatura;
+  2. marcador com pelo menos 1 hora (a ausência de reserva vigente não prova que a chamada antiga terminou);
+  3. nenhuma reserva vigente;
+  4. `select clear_checkout_creation('<id da linha>', 'customer' | 'subscription', null, true);`
+     (sem confirmação → `not_confirmed`; marcador recente → `too_recent`; reserva vigente → `locked`).
+  A limpeza manual também invalida o token da última reserva: um executor antigo não grava mais nenhum vínculo.
 - Resultados: `checkout`, `awaiting_charge`, `in_progress`, `unconfirmed` (com o passo), `refused` (`already_subscribed`, `plan_mismatch`, `previous_open`,
   `provider_conflict`, `unknown_business`, `invalid_payer`), `retry` (com o passo) e `conflict`.
 - `method` é obrigatório e sem padrão: a forma de pagamento depende da validação da recorrência automática no Asaas.

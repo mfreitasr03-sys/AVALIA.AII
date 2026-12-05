@@ -91,7 +91,7 @@ describe("startSubscription (C4a)", () => {
   });
 
   it("recusa do Asaas (rejected/auth) → conflict; indisponível → retry; mais de um cliente com a referência → conflict", async () => {
-    const rejected = fakeProvider({ createCustomer: vi.fn(async () => { throw new BillingError("x", "rejected", 400); }) });
+    const rejected = fakeProvider({ createCustomer: vi.fn(async () => { throw new BillingError("x", "rejected", 400, ["invalid_cpfCnpj"]); }) });
     expect(await run(rejected)).toMatchObject({ status: "conflict", step: "customer", reason: "rejected (HTTP 400)" });
     const down = fakeProvider({ findCustomerByExternalReference: vi.fn(async () => { throw new BillingError("x", "unavailable", 503); }) });
     expect(await run(down)).toMatchObject({ status: "retry", step: "customer" });
@@ -167,9 +167,31 @@ describe("startSubscription (C4a)", () => {
     expect(provider.createSubscription).not.toHaveBeenCalled();
   });
 
-  it("recusa definitiva (4xx) na criação limpa o marcador; erro inesperado mantém (unconfirmed)", async () => {
+  it("classificação: só 400 com erros do Asaas e 401/403 limpam o marcador; o resto mantém (unconfirmed)", async () => {
+    const keeps = [
+      new BillingError("x", "rejected", 400), // 400 sem erros do Asaas
+      new BillingError("x", "rate_limited", 429, ["too_many"]),
+      new BillingError("x", "not_found", 404),
+      new BillingError("x", "rejected", 409, ["conflict"]),
+      new BillingError("x", "rejected", 422, ["invalid"]),
+      new BillingError("x", "rejected", 408),
+      new BillingError("x", "auth", 407),
+      new BillingError("x", "config"),
+    ];
+    for (const err of keeps) {
+      const { admin, calls } = fakeAdmin();
+      expect(await run(fakeProvider({ createSubscription: vi.fn(async () => { throw err; }) }), admin), `${err.kind} ${err.httpStatus}`).toMatchObject({
+        status: "unconfirmed",
+      });
+      expect(calls.some((c) => c.name === "clear_checkout_creation")).toBe(false);
+    }
+    for (const err of [new BillingError("x", "auth", 401), new BillingError("x", "auth", 403)]) {
+      const { admin, calls } = fakeAdmin();
+      expect(await run(fakeProvider({ createSubscription: vi.fn(async () => { throw err; }) }), admin)).toMatchObject({ status: "conflict" });
+      expect(calls.some((c) => c.name === "clear_checkout_creation")).toBe(true);
+    }
     const refused = fakeAdmin();
-    await run(fakeProvider({ createSubscription: vi.fn(async () => { throw new BillingError("x", "rejected", 400); }) }), refused.admin);
+    await run(fakeProvider({ createSubscription: vi.fn(async () => { throw new BillingError("x", "rejected", 400, ["invalid_value"]); }) }), refused.admin);
     expect(refused.calls.find((c) => c.name === "clear_checkout_creation")?.args).toMatchObject({ p_step: "subscription", p_token: "tok-1" });
     const weird = fakeAdmin();
     expect(await run(fakeProvider({ createSubscription: vi.fn(async () => { throw new TypeError("boom"); }) }), weird.admin)).toMatchObject({

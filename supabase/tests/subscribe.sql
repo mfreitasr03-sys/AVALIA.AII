@@ -170,8 +170,21 @@ select pg_temp.check('vínculo do cliente limpa o marcador do cliente', :'c2_res
 select pg_temp.check('cliente já vinculado → already_linked', mark_checkout_creation((pg_temp.row_of('C')).id, pg_temp.tok('C'), 'customer') = 'already_linked');
 select mark_checkout_creation((pg_temp.row_of('C')).id, pg_temp.tok('C'), 'subscription');
 select pg_temp.release('C');
-select clear_checkout_creation((pg_temp.row_of('C')).id, 'subscription') as res \gset c3_
-select pg_temp.check('conciliação manual sem reserva → cleared', :'c3_res' = 'cleared' and (pg_temp.row_of('C')).subscription_create_started_at is null);
+select pg_temp.check('conciliação manual sem confirmação → not_confirmed',
+  clear_checkout_creation((pg_temp.row_of('C')).id, 'subscription') = 'not_confirmed');
+select pg_temp.check('conciliação manual com marcador recente → too_recent (chamada antiga pode estar em curso)',
+  clear_checkout_creation((pg_temp.row_of('C')).id, 'subscription', null, true) = 'too_recent');
+update billing_subscriptions set subscription_create_started_at = now() - interval '61 minutes',
+       checkout_token = gen_random_uuid() -- token de uma execução antiga (reserva vencida)
+ where id = (pg_temp.row_of('C')).id;
+create temp table stale_tok as select pg_temp.tok('C') as t;
+grant all on stale_tok to service_role;
+select clear_checkout_creation((pg_temp.row_of('C')).id, 'subscription', null, true) as res \gset c3_
+select pg_temp.check('conciliação manual confirmada, marcador antigo, sem reserva → cleared',
+  :'c3_res' = 'cleared' and (pg_temp.row_of('C')).subscription_create_started_at is null);
+select pg_temp.check('conciliação manual invalida o token da execução antiga',
+  pg_temp.tok('C') is null
+  and link_billing_subscription((pg_temp.row_of('C')).id, (select t from stale_tok), 'cus_C', 'sub_C_antiga') = 'lost');
 select pg_temp.expect_error('passo inválido', $q$select mark_checkout_creation((pg_temp.row_of('C')).id, gen_random_uuid(), 'pack')$q$, '22023');
 reset role;
 

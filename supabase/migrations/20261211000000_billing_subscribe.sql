@@ -256,29 +256,48 @@ begin
 end;
 $$;
 
--- Limpa o marcador quando a criação comprovadamente NÃO ocorreu:
---   com token (aplicação): recusa definitiva do provedor (HTTP 4xx) na própria execução;
---   sem token (conciliação manual, SQL Editor): depois de verificar no provedor que nada foi criado, e só
---   sem reserva vigente. Resultado: cleared | not_marked | lost | locked | not_open
-create function clear_checkout_creation(p_row_id uuid, p_step text, p_token uuid default null)
+-- Limpa o marcador quando a criação comprovadamente NÃO ocorreu.
+--   Com token (aplicação): recusa definitiva do provedor na própria execução (HTTP 400 com erros de validação,
+--   401/403), enquanto a reserva é a vigente.
+--   Sem token (conciliação manual, SQL Editor) — a ausência de reserva vigente NÃO prova que a chamada antiga
+--   terminou (o provedor pode concluir uma requisição abortada; um executor antigo pode estar parado entre a
+--   marcação e o envio). Por isso exige, cumulativamente:
+--     * p_confirm_absent = true: o operador conferiu no provedor que não existe cliente/assinatura com a
+--       referência (business_id / id da linha) nem cobrança dessa assinatura;
+--     * marcador com pelo menos 1 hora (nenhuma chamada da execução antiga pode ainda estar em curso);
+--     * nenhuma reserva vigente.
+--   A limpeza manual também invalida o token da última reserva: um executor antigo não grava mais nada.
+-- Resultado: cleared | not_marked | lost | locked | too_recent | not_confirmed | not_open
+create function clear_checkout_creation(p_row_id uuid, p_step text, p_token uuid default null, p_confirm_absent boolean default false)
   returns text
   language plpgsql security definer set search_path = public as $$
 declare
   r billing_subscriptions;
+  started timestamptz;
 begin
   if p_step is null or p_step not in ('customer', 'subscription') then
     raise exception 'p_step inválido' using errcode = '22023';
   end if;
   select * into r from billing_subscriptions where id = p_row_id for update;
   if not found or r.status = 'ended' then return 'not_open'; end if;
-  if p_token is not null and r.checkout_token is distinct from p_token then return 'lost'; end if;
-  if p_token is null and r.checkout_locked_until > now() then return 'locked'; end if;
+  started := case p_step when 'customer' then r.customer_create_started_at else r.subscription_create_started_at end;
+  if p_token is not null then
+    if r.checkout_token is distinct from p_token then return 'lost'; end if;
+  else
+    if r.checkout_locked_until > now() then return 'locked'; end if;
+    if started is null then return 'not_marked'; end if;
+    if not coalesce(p_confirm_absent, false) then return 'not_confirmed'; end if;
+    if started > now() - interval '1 hour' then return 'too_recent'; end if;
+  end if;
+  if started is null then return 'not_marked'; end if;
+
   if p_step = 'customer' then
-    if r.customer_create_started_at is null then return 'not_marked'; end if;
     update billing_subscriptions set customer_create_started_at = null where id = p_row_id;
   else
-    if r.subscription_create_started_at is null then return 'not_marked'; end if;
     update billing_subscriptions set subscription_create_started_at = null where id = p_row_id;
+  end if;
+  if p_token is null then
+    update billing_subscriptions set checkout_token = null, checkout_locked_until = null where id = p_row_id;
   end if;
   return 'cleared';
 end;
@@ -300,9 +319,9 @@ revoke all on function begin_subscription_checkout(uuid, plan_t, text, int) from
 revoke all on function link_billing_subscription(uuid, uuid, text, text) from public, anon, authenticated;
 revoke all on function release_subscription_checkout(uuid, uuid) from public, anon, authenticated;
 revoke all on function mark_checkout_creation(uuid, uuid, text) from public, anon, authenticated;
-revoke all on function clear_checkout_creation(uuid, text, uuid) from public, anon, authenticated;
+revoke all on function clear_checkout_creation(uuid, text, uuid, boolean) from public, anon, authenticated;
 grant execute on function mark_checkout_creation(uuid, uuid, text) to service_role;
-grant execute on function clear_checkout_creation(uuid, text, uuid) to service_role;
+grant execute on function clear_checkout_creation(uuid, text, uuid, boolean) to service_role;
 grant execute on function begin_subscription_checkout(uuid, plan_t, text, int) to service_role;
 grant execute on function link_billing_subscription(uuid, uuid, text, text) to service_role;
 grant execute on function release_subscription_checkout(uuid, uuid) to service_role;

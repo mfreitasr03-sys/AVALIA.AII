@@ -166,7 +166,7 @@ async function createOnce<T>(
     return await create();
   } catch (e) {
     if (e instanceof StepError) throw e;
-    if (e instanceof BillingError && DEFINITE_REFUSAL.has(e.kind)) {
+    if (isDefiniteRefusal(e)) {
       // O provedor respondeu recusando: nada foi criado. Libera nova criação numa próxima tentativa.
       await admin.rpc("clear_checkout_creation", { p_row_id: lease.rowId, p_step: step, p_token: lease.token }).then(() => undefined, () => undefined);
       throw fromBilling(step, e);
@@ -178,8 +178,19 @@ async function createOnce<T>(
   }
 }
 
-/** Respostas HTTP 4xx do provedor (e configuração ausente): a criação comprovadamente não ocorreu. */
-const DEFINITE_REFUSAL = new Set(["rejected", "auth", "not_found", "rate_limited", "config"]);
+/**
+ * Só estas respostas provam que a criação NÃO ocorreu (o marcador pode ser limpo):
+ *   - HTTP 400 com erros de validação do próprio Asaas (corpo `errors[].code`);
+ *   - HTTP 401/403: autenticação/autorização recusada antes de qualquer processamento.
+ * Todo o resto preserva o marcador (unconfirmed): 429 (pode vir de camada intermediária e não comprova recusa),
+ * 404, 408, 409, 422, outros 4xx, 400 sem erros do Asaas, 5xx, timeout, rede e erros inesperados.
+ * (Configuração ausente nunca chega aqui: o provedor não é criado e nenhuma marcação é feita.)
+ */
+function isDefiniteRefusal(e: unknown): e is BillingError {
+  if (!(e instanceof BillingError)) return false;
+  if (e.kind === "auth") return e.httpStatus === 401 || e.httpStatus === 403;
+  return e.kind === "rejected" && e.httpStatus === 400 && e.codes.length > 0;
+}
 const UNCONFIRMED =
   "criação anterior sem confirmação no provedor; nova criação bloqueada até o recurso aparecer na busca ou conciliação manual";
 
