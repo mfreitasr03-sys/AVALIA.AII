@@ -142,7 +142,8 @@ Cada concessão: `source` (`trial`, `plan_cycle`, `pack`, `adjustment`), `plan`,
 Livro só de inclusão (sem UPDATE/DELETE para nenhum papel da API). `entry_type` e sinal de `amount`: `grant` (+, gerado automaticamente ao criar a concessão), `consume` (−), `refund` (+), `expire` (−), `revoke` (−).
 
 - Uma mensagem consome cada concessão no máximo uma vez, mas pode consumir de várias; o par `grant_id` + `message_id` rastreia exatamente o que foi usado.
-- Estorno: um por par concessão/mensagem e nunca maior que o consumido. Expiração e revogação: uma por concessão.
+- Consumo só dentro da validade (`valid_from` ≤ agora < `expires_at`). Estorno: um por par concessão/mensagem e nunca maior que o consumido.
+- Expiração e revogação: uma por concessão e sempre do saldo restante inteiro (zeram a concessão); depois disso a concessão fica encerrada, sem consumo nem estorno.
 - Consumo e estorno exigem `message_id` do mesmo negócio. Se o titular for excluído (LGPD), `message_id` vira nulo e o lançamento financeiro permanece.
 - Saldo do negócio = soma de `remaining` das concessões válidas (`now()` entre `valid_from` e `expires_at`). O motor de consumo (ordem, reserva atômica) entra no PR seguinte; até lá o envio segue a RN-18.
 

@@ -95,9 +95,9 @@ do $$ begin
   perform pg_temp.expect_error('lançamento em concessão de outro negócio',
     $q$insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id) select b, (select id from credit_grants where source = 'trial'), 'consume', -1, msg_b from ids$q$, '23514');
   perform pg_temp.expect_error('saldo negativo',
-    $q$insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id) select a, (select id from credit_grants where source = 'trial'), 'consume', -11, msg_a from ids$q$, '23514');
+    $q$insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id) select a, (select id from credit_grants where source = 'plan_cycle'), 'consume', -20, msg_a from ids$q$, '23514');
   perform pg_temp.expect_error('sinal errado no consumo',
-    $q$insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id) select a, (select id from credit_grants where source = 'trial'), 'consume', 1, msg_a from ids$q$, '23514');
+    $q$insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id) select a, (select id from credit_grants where source = 'plan_cycle'), 'consume', 1, msg_a from ids$q$, '23514');
 end $$;
 
 -- Estorno limitado ao que a mensagem consumiu
@@ -118,7 +118,7 @@ insert into credit_ledger (business_id, grant_id, entry_type, amount)
 do $$ begin
   if (select remaining from credit_grants where source = 'trial') <> 0 then raise exception 'FALHA: expiração deve zerar o saldo'; end if;
   perform pg_temp.expect_error('expiração repetida',
-    $q$insert into credit_ledger (business_id, grant_id, entry_type, amount) select business_id, id, 'expire'::ledger_entry_t, -1 from credit_grants where source = 'plan_cycle' union all select business_id, id, 'expire'::ledger_entry_t, -1 from credit_grants where source = 'plan_cycle'$q$, '23505');
+    $q$insert into credit_ledger (business_id, grant_id, entry_type, amount) select business_id, id, 'expire', -remaining from credit_grants where source = 'trial'$q$, '23514');
 end $$;
 
 -- Ledger e concessões são só inclusão
@@ -165,4 +165,86 @@ do $$ begin
   perform pg_temp.expect_error('ciclo com fim antes do início',
     $q$update subscriptions set current_period_start = now(), current_period_end = now() - interval '1 day'$q$, '23514');
   raise notice 'ok: planos antigos preservados, novos planos e ciclo aceitos';
+end $$;
+
+-- ---------------------------------------------------------------- validade e encerramento das concessões
+set role service_role;
+insert into credit_grants (business_id, source, quantity, valid_from, expires_at)
+  select a, 'adjustment', 3, now() + interval '1 day', now() + interval '2 days' from ids;   -- futura
+insert into credit_grants (business_id, source, quantity, valid_from, expires_at)
+  select a, 'adjustment', 4, now() - interval '2 days', now() - interval '1 day' from ids;  -- vencida
+insert into credit_grants (business_id, source, quantity, valid_from, expires_at)
+  select a, 'adjustment', 5, now() - interval '1 day', now() + interval '30 days' from ids; -- a expirar
+insert into credit_grants (business_id, source, quantity, valid_from, expires_at)
+  select a, 'adjustment', 6, now() - interval '1 day', now() + interval '30 days' from ids; -- a revogar
+create temp view adj as
+  select (select id from credit_grants where source = 'adjustment' and quantity = 3) as futura,
+         (select id from credit_grants where source = 'adjustment' and quantity = 4) as vencida,
+         (select id from credit_grants where source = 'adjustment' and quantity = 5) as expira,
+         (select id from credit_grants where source = 'adjustment' and quantity = 6) as revoga;
+
+do $$ begin
+  perform pg_temp.expect_error('consumo antes do início da validade',
+    $q$insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id) select a, futura, 'consume', -1, msg_a from ids, adj$q$, '23514');
+  perform pg_temp.expect_error('consumo depois do vencimento',
+    $q$insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id) select a, vencida, 'consume', -1, msg_a from ids, adj$q$, '23514');
+end $$;
+
+-- Expiração com saldo parcial: só aceita o saldo inteiro
+insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id) select a, expira, 'consume', -2, msg_a from ids, adj;
+do $$ begin
+  perform pg_temp.expect_error('expiração parcial',
+    $q$insert into credit_ledger (business_id, grant_id, entry_type, amount) select a, expira, 'expire', -1 from ids, adj$q$, '23514');
+end $$;
+insert into credit_ledger (business_id, grant_id, entry_type, amount) select a, expira, 'expire', -3 from ids, adj;
+do $$ begin
+  if (select remaining from credit_grants where id = (select expira from adj)) <> 0 then raise exception 'FALHA: expiração deve zerar a concessão'; end if;
+  perform pg_temp.expect_error('estorno após expiração',
+    $q$insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id) select a, expira, 'refund', 1, msg_a from ids, adj$q$, '23514');
+  perform pg_temp.expect_error('consumo após expiração',
+    $q$insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id) select a, expira, 'consume', -1, msg_a from ids, adj$q$, '23514');
+  perform pg_temp.expect_error('revogação após expiração',
+    $q$insert into credit_ledger (business_id, grant_id, entry_type, amount) select a, expira, 'revoke', -1 from ids, adj$q$, '23514');
+  raise notice 'ok: expiração zera e encerra a concessão';
+end $$;
+
+-- Revogação com saldo parcial: só aceita o saldo inteiro
+insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id) select a, revoga, 'consume', -2, msg_a from ids, adj;
+do $$ begin
+  perform pg_temp.expect_error('revogação parcial',
+    $q$insert into credit_ledger (business_id, grant_id, entry_type, amount) select a, revoga, 'revoke', -2 from ids, adj$q$, '23514');
+end $$;
+insert into credit_ledger (business_id, grant_id, entry_type, amount) select a, revoga, 'revoke', -4 from ids, adj;
+do $$ begin
+  if (select remaining from credit_grants where id = (select revoga from adj)) <> 0 then raise exception 'FALHA: revogação deve zerar a concessão'; end if;
+  perform pg_temp.expect_error('estorno após revogação',
+    $q$insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id) select a, revoga, 'refund', 1, msg_a from ids, adj$q$, '23514');
+  raise notice 'ok: revogação zera e encerra a concessão';
+end $$;
+reset role;
+
+-- Consumo após revogação (concessão revogada sem consumo prévio)
+set role service_role;
+insert into credit_grants (business_id, source, quantity, valid_from, expires_at)
+  select a, 'adjustment', 7, now() - interval '1 day', now() + interval '30 days' from ids;
+insert into credit_ledger (business_id, grant_id, entry_type, amount)
+  select a, (select id from credit_grants where source = 'adjustment' and quantity = 7), 'revoke', -7 from ids;
+do $$ begin
+  perform pg_temp.expect_error('consumo após revogação',
+    $q$insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id) select a, (select id from credit_grants where source = 'adjustment' and quantity = 7), 'consume', -1, msg_a from ids$q$, '23514');
+end $$;
+reset role;
+
+-- ---------------------------------------------------------------- invariante: remaining = soma do ledger
+do $$
+declare divergent int;
+begin
+  select count(*) into divergent
+    from credit_grants g
+   where g.remaining <> (select coalesce(sum(l.amount), 0) from credit_ledger l where l.grant_id = g.id);
+  if divergent > 0 then raise exception 'FALHA: % concessão(ões) com remaining diferente do ledger', divergent; end if;
+  if exists (select 1 from credit_grants g where not exists (select 1 from credit_ledger l where l.grant_id = g.id and l.entry_type = 'grant')) then
+    raise exception 'FALHA: concessão sem lançamento grant';
+  end if;
+  raise notice 'ok: remaining confere com o ledger em todas as % concessões', (select count(*) from credit_grants);
 end $$;
