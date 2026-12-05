@@ -125,10 +125,184 @@ export type Database = {
           status: WhatsappStatus;
           status_changed_at: Timestamp;
           last_alert_at: Timestamp | null;
+          last_error: string | null;
+          webhooks_registered_at: Timestamp | null;
           created_at: Timestamp;
+        };
+        Insert: never; // só pela função connect_whatsapp
+        // Escrita só pelo servidor (service role).
+        Update: Partial<
+          Pick<
+            Database["public"]["Tables"]["whatsapp_connections"]["Row"],
+            "status" | "status_changed_at" | "last_error" | "phone_e164" | "webhooks_registered_at" | "last_alert_at"
+          >
+        >;
+        Relationships: [];
+      };
+      customers: {
+        Row: {
+          id: string;
+          business_id: string;
+          name: string;
+          phone_e164: string;
+          consent_at: Timestamp | null;
+          consent_source: ConsentSource | null;
+          created_at: Timestamp;
+        };
+        Insert: {
+          id?: string;
+          business_id: string;
+          name: string;
+          phone_e164: string;
+          consent_at?: Timestamp | null;
+          consent_source?: ConsentSource | null;
+        };
+        Update: { name?: string; consent_at?: Timestamp | null; consent_source?: ConsentSource | null };
+        Relationships: [];
+      };
+      appointments: {
+        Row: {
+          id: string;
+          business_id: string;
+          customer_id: string;
+          served_at: Timestamp;
+          source: "manual" | "csv" | "test";
+          csv_import_id: string | null;
+          created_at: Timestamp;
+        };
+        Insert: {
+          id?: string;
+          business_id: string;
+          customer_id: string;
+          served_at: Timestamp;
+          source?: "manual" | "csv" | "test";
+          csv_import_id?: string | null;
+        };
+        Update: never;
+        Relationships: [
+          { foreignKeyName: "appointments_customer_id_fkey"; columns: ["customer_id"]; isOneToOne: false; referencedRelation: "customers"; referencedColumns: ["id"] },
+        ];
+      };
+      messages: {
+        Row: {
+          id: string;
+          business_id: string;
+          appointment_id: string;
+          customer_id: string;
+          template_id: string | null;
+          status: MessageStatus;
+          scheduled_for: Timestamp;
+          token: string;
+          attempts: number;
+          next_attempt_at: Timestamp | null;
+          failed_reason: string | null;
+          provider_message_id: string | null;
+          sent_at: Timestamp | null;
+          delivered_at: Timestamp | null;
+          read_at: Timestamp | null;
+          first_clicked_at: Timestamp | null;
+          click_count: number;
+          reviewed_marked_at: Timestamp | null;
+          is_test: boolean;
+          claimed_at: Timestamp | null;
+          created_at: Timestamp;
+        };
+        // Escrita só pelo servidor (service role); o navegador só lê.
+        Insert: {
+          id?: string;
+          business_id: string;
+          appointment_id: string;
+          customer_id: string;
+          template_id?: string | null;
+          status?: MessageStatus;
+          scheduled_for: Timestamp;
+          token: string;
+          failed_reason?: string | null;
+          is_test?: boolean;
+        };
+        Update: Partial<
+          Pick<
+            Database["public"]["Tables"]["messages"]["Row"],
+            | "template_id"
+            | "status"
+            | "scheduled_for"
+            | "attempts"
+            | "next_attempt_at"
+            | "failed_reason"
+            | "provider_message_id"
+            | "sent_at"
+            | "delivered_at"
+            | "read_at"
+            | "reviewed_marked_at"
+            | "claimed_at"
+          >
+        >;
+        Relationships: [
+          { foreignKeyName: "messages_appointment_id_fkey"; columns: ["appointment_id"]; isOneToOne: true; referencedRelation: "appointments"; referencedColumns: ["id"] },
+          { foreignKeyName: "messages_customer_id_fkey"; columns: ["customer_id"]; isOneToOne: false; referencedRelation: "customers"; referencedColumns: ["id"] },
+        ];
+      };
+      opt_outs: {
+        Row: { id: string; business_id: string; phone_e164: string; source: "whatsapp_reply" | "link" | "owner"; created_at: Timestamp };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      click_events: {
+        Row: {
+          id: number;
+          message_id: string;
+          business_id: string;
+          clicked_at: Timestamp;
+          user_agent: string | null;
+          ip_hash: string | null;
+          is_bot: boolean;
         };
         Insert: never;
         Update: never;
+        Relationships: [];
+      };
+      csv_imports: {
+        Row: {
+          id: string;
+          business_id: string;
+          filename: string;
+          total_rows: number;
+          valid_rows: number;
+          error_rows: number;
+          duplicate_rows: number;
+          errors: { line: number; reason: string }[];
+          consent_declared_at: Timestamp | null;
+          confirmed_at: Timestamp | null;
+          created_at: Timestamp;
+        };
+        Insert: {
+          business_id: string;
+          filename: string;
+          total_rows: number;
+          valid_rows: number;
+          error_rows: number;
+          duplicate_rows: number;
+          errors: { line: number; reason: string }[];
+          consent_declared_at: Timestamp | null;
+          confirmed_at: Timestamp | null;
+        };
+        Update: never;
+        Relationships: [];
+      };
+      webhook_events: {
+        Row: {
+          id: number;
+          provider: string;
+          external_id: string;
+          event_type: string;
+          payload: unknown;
+          processed_at: Timestamp | null;
+          error: string | null;
+          created_at: Timestamp;
+        };
+        Insert: { provider: string; external_id: string; event_type: string; payload: unknown };
+        Update: { processed_at?: Timestamp | null; error?: string | null };
         Relationships: [];
       };
     };
@@ -136,6 +310,24 @@ export type Database = {
     Functions: {
       my_business_id: { Args: Record<string, never>; Returns: string };
       connect_whatsapp: { Args: { p_instance_id: string; p_token: string }; Returns: undefined };
+      sent_this_month: { Args: { p_business_id: string }; Returns: number };
+      get_whatsapp_credentials: { Args: { p_business_id: string }; Returns: { instance_id: string; token: string }[] };
+      claim_due_messages: {
+        Args: { p_limit?: number };
+        Returns: Database["public"]["Tables"]["messages"]["Row"][];
+      };
+      claim_message: {
+        Args: { p_message_id: string; p_business_id: string };
+        Returns: Database["public"]["Tables"]["messages"]["Row"][];
+      };
+      register_click: {
+        Args: { p_token: string; p_user_agent: string; p_ip_hash: string | null; p_is_bot: boolean };
+        Returns: string | null;
+      };
+      register_opt_out: {
+        Args: { p_business_id: string; p_phone_e164: string; p_source: "whatsapp_reply" | "link" | "owner" };
+        Returns: number;
+      };
     };
     Enums: {
       segment_t: Segment;
@@ -151,3 +343,6 @@ export type Database = {
 export type BusinessRow = Database["public"]["Tables"]["businesses"]["Row"];
 export type TemplateRow = Database["public"]["Tables"]["templates"]["Row"];
 export type SubscriptionRow = Database["public"]["Tables"]["subscriptions"]["Row"];
+export type MessageRow = Database["public"]["Tables"]["messages"]["Row"];
+export type CustomerRow = Database["public"]["Tables"]["customers"]["Row"];
+export type WhatsappConnectionRow = Database["public"]["Tables"]["whatsapp_connections"]["Row"];

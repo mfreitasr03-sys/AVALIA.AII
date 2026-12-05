@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { PRODUCT_NAME } from "@anota/shared";
 import { signOut } from "@/app/(auth)/actions";
+import { MainNav } from "@/components/features/app/main-nav";
 import { Button } from "@/components/ui/button";
 import { createClient } from "@/lib/supabase/server";
 
@@ -18,13 +19,19 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   return (
     <div className="min-h-dvh bg-muted/40">
       <header className="border-b bg-background">
-        <div className="container flex h-14 items-center justify-between">
+        <div className="container flex h-14 items-center justify-between gap-4">
           <span className="text-lg font-bold tracking-tight text-primary">{PRODUCT_NAME}</span>
+          <div className="hidden flex-1 sm:block">
+            <MainNav />
+          </div>
           <form action={signOut}>
             <Button type="submit" variant="ghost" size="sm">
               Sair
             </Button>
           </form>
+        </div>
+        <div className="container pb-2 sm:hidden">
+          <MainNav />
         </div>
       </header>
       <main className="container py-6">{children}</main>

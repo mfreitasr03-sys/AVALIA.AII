@@ -9,6 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { isOnboardingComplete, requireBusiness } from "@/lib/business";
 import { ONBOARDING_SEGMENTS, ONBOARDING_STEPS, maxReachableStep, resolveStep } from "@/lib/onboarding";
 import { createClient } from "@/lib/supabase/server";
+import { loadTemplateBody } from "@/lib/templates";
 
 export const metadata: Metadata = { title: "Primeiros passos" };
 
@@ -43,23 +44,7 @@ export default async function OnboardingPage({ searchParams }: { searchParams: {
     content = <GoogleStep reviewUrl={business.review_url ?? ""} />;
   } else if (current === 3) {
     // Template próprio do negócio, se já salvo; senão, o preset global do tipo escolhido.
-    const { data: own } = await supabase
-      .from("templates")
-      .select("body")
-      .eq("business_id", business.id)
-      .eq("is_active", true)
-      .maybeSingle();
-    let body = own?.body;
-    if (!body) {
-      const { data: preset } = await supabase
-        .from("templates")
-        .select("body")
-        .is("business_id", null)
-        .eq("segment", business.segment)
-        .limit(1)
-        .maybeSingle();
-      body = preset?.body ?? "";
-    }
+    const body = await loadTemplateBody(supabase, business.id, business.segment);
     content = <TemplateStep initialBody={body} businessName={business.name} />;
   } else {
     const { data: connection } = await supabase.from("whatsapp_connections").select("instance_id").maybeSingle();

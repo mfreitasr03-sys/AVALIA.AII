@@ -64,5 +64,5 @@ export type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number];
 /** RN-16: status em que o envio é permitido */
 export const SENDING_ALLOWED: readonly SubscriptionStatus[] = ["trialing", "active", "past_due"];
 
-export const WHATSAPP_STATUSES = ["pending_qr", "connected", "disconnected", "banned"] as const;
+export const WHATSAPP_STATUSES = ["pending_qr", "connected", "disconnected", "error", "banned"] as const;
 export type WhatsappStatus = (typeof WHATSAPP_STATUSES)[number];

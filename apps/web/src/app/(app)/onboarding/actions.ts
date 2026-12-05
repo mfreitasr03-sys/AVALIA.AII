@@ -3,6 +3,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { canSaveStep, progressAfterSaving, type OnboardingStep } from "@/lib/onboarding";
+import { saveActiveTemplate } from "@/lib/templates";
 import {
   businessStepSchema,
   fieldErrorsFrom,
@@ -105,27 +106,8 @@ export async function saveTemplateStep(_prev: FormState, formData: FormData): Pr
   if (!canSaveStep(3, ctx.completedStep)) return { error: PREVIOUS_STEP_ERROR };
 
   const { data: business } = await ctx.supabase.from("businesses").select("segment").single();
-  const { data: active } = await ctx.supabase
-    .from("templates")
-    .select("id")
-    .eq("business_id", ctx.businessId)
-    .eq("is_active", true)
-    .maybeSingle();
-
-  const now = new Date().toISOString();
-  const { error } = active
-    ? await ctx.supabase.from("templates").update({ body: parsed.data.body, updated_at: now }).eq("id", active.id)
-    : await ctx.supabase.from("templates").insert({
-        business_id: ctx.businessId,
-        segment: business?.segment ?? null,
-        name: "Minha mensagem",
-        body: parsed.data.body,
-        is_active: true,
-      });
-  if (error) {
-    console.error("[onboarding.step3]", error.code, error.message);
-    return { error: GENERIC_ERROR };
-  }
+  const { error } = await saveActiveTemplate(ctx.supabase, ctx.businessId, business?.segment ?? null, parsed.data.body);
+  if (error) return { error: GENERIC_ERROR };
   if (!(await markStep(ctx, 3))) return { error: GENERIC_ERROR };
   redirect("/onboarding?passo=4");
 }

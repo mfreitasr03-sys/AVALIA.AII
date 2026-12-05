@@ -54,7 +54,7 @@ O caminho crítico é: cadastro → onboarding de 4 passos → primeiro envio de
 | T02 | Onboarding (4 passos) | `/onboarding` | Logado, onboarding pendente |
 | T03 | Painel | `/dashboard` | Logado |
 | T04 | Clientes e atendimentos (lista, novo, importar CSV) | `/clientes` | Logado |
-| T05 | Mensagem (template e tempo de envio) | `/configuracoes/mensagem` | Logado |
+| T05 | Mensagem (template, espera e horário) | `/configuracoes` (seção Mensagem e horário) | Logado |
 | T06 | Configurações (negócio, Google, WhatsApp, conta) | `/configuracoes` | Logado |
 | T07 | Planos e assinatura | `/planos` | Logado |
 | T08 | Redirecionamento do link de avaliação | `/r/[token]` | Público |
@@ -189,10 +189,10 @@ Regras de acesso: sem sessão → `/login?next=...`; onboarding pendente → qua
 
 - **RN-08 — Horário do envio:** `scheduled_for` = `served_at` + `delay_minutes` (60–2880, padrão 120). Fora da janela permitida (padrão 9h–20h, seg–sáb, `America/Sao_Paulo`), vai para a próxima abertura da janela.
 - **RN-09 — Antiduplicidade:** o mesmo telefone recebe no máximo 1 pedido por negócio a cada 30 dias. Um segundo atendimento no prazo é registrado, mas a mensagem fica `skipped_duplicate`.
-- **RN-11 — Ritmo anti-bloqueio:** no máximo 1 mensagem a cada 20–45 s (intervalo aleatório) por número, e no máximo 150 por dia por número. Excedentes passam para a próxima abertura da janela.
+- **RN-11 — Ritmo anti-bloqueio:** o worker roda a cada 1 minuto e envia no máximo 1 mensagem por negócio por execução (intervalo ≥ 20 s por número garantido pela própria cadência), e no máximo 150 por dia por número. Excedentes passam para a próxima abertura da janela.
 - **RN-18 — Limite mensal:** no máximo 500 mensagens enviadas (`sent`) por negócio por mês-calendário, sem contar testes. Ao atingir o limite, novas mensagens ficam `skipped_quota` e o painel mostra alerta. Aos 90% o dono recebe aviso por e-mail.
 - **RN-13 — Falhas:** erro de envio gera até 3 novas tentativas (após 5 min, 30 min e 2h). Depois, `failed` com o motivo e alerta no painel. Número sem WhatsApp vai direto para `failed`.
-- **RN-14 — WhatsApp desconectado:** o worker para de enviar daquele negócio; mensagens vencidas ficam `waiting_connection`; o dono recebe e-mail na hora e lembrete a cada 24h. Ao reconectar, a fila retoma respeitando RN-11; mensagens com mais de 72h viram `skipped_stale`.
+- **RN-14 — WhatsApp desconectado:** o worker para de enviar daquele negócio; mensagens vencidas ficam `waiting_connection` e são reavaliadas a cada 15 min; o painel mostra o alerta (e-mail ao dono e lembrete de 24h: próximo incremento). Ao reconectar, a fila retoma respeitando RN-11; mensagens com mais de 72h de atraso em relação a atendimento + espera viram `skipped_stale`. Token recusado pela Z-API no envio leva a conexão para `error` sem gastar tentativa da mensagem.
 - **Montagem da mensagem:** no momento do envio, o worker lê o template ativo e substitui `{nome_cliente}` (primeiro nome, capitalizado), `{nome_negocio}` e `{link_avaliacao}` (= `{SHORT_LINK_BASE}/r/{token}`, token aleatório de 8 caracteres por mensagem), e acrescenta o rodapé de descadastro. **O texto montado não é salvo** (LGPD); fica registrado apenas o `template_id`.
 
 ### 4.2 Rastreio e métricas
@@ -233,7 +233,23 @@ Regras de acesso: sem sessão → `/login?next=...`; onboarding pendente → qua
 | `skipped_no_consent` | Sem consentimento (RN-17) | `scheduled` se o consentimento for registrado em até 72h |
 | `skipped_quota` | Limite mensal atingido (RN-18) | final |
 
-Antes de enviar, o worker checa nesta ordem: consentimento → opt-out → duplicidade → assinatura → limite mensal → conexão do WhatsApp → janela de envio → ritmo.
+Antes de enviar, o worker checa nesta ordem (`lib/sending/decide.ts`): consentimento → opt-out → duplicidade → atraso > 72h (exceto disparo manual) → assinatura → limite mensal → conexão do WhatsApp → link do Google e template → janela de envio → limite diário.
+
+Reserva: `claim_due_messages` pega até 50 mensagens vencidas, no máximo 1 por negócio, com `FOR UPDATE SKIP LOCKED` (duas execuções nunca pegam a mesma). Mensagem presa em `sending` há mais de 10 min vira `failed` com instrução de conferir e usar "Disparar agora" — não é reenviada sozinha, porque a Z-API pode ter entregue antes de o worker cair.
+
+**Disparar agora** (T04): ignora o tempo de espera e o atraso, mas respeita consentimento, opt-out, duplicidade, assinatura, limite, conexão e horário (fora do horário, reagenda para a próxima abertura). Vale para `scheduled`, `waiting_connection`, `paused_billing`, `failed` e `skipped_quota`, e zera as tentativas.
+
+## 5.1 Estados da conexão do WhatsApp
+
+| Status | Quando | Saída |
+| --- | --- | --- |
+| `pending_qr` | credenciais salvas ou "Reconectar" (Z-API aceitou o ID e o token) | `connected` ao ler o QR (webhook ou consulta de status) |
+| `connected` | Z-API confirma a conexão | `disconnected` (webhook ou status), `error` (token recusado) |
+| `disconnected` | celular desconectou | `pending_qr` ao reconectar, `connected` se voltar sozinho |
+| `error` | Z-API recusou o ID ou o token (`last_error` explica) | `pending_qr` ao salvar credenciais válidas e reconectar |
+| `banned` | reservado para bloqueio do número | `pending_qr` ao reconectar |
+
+Implementação: `lib/whatsapp/connection-state.ts` (transições puras) + `lib/whatsapp/service.ts`. Os webhooks da Z-API são registrados automaticamente na primeira conexão (`update-every-webhooks`), com o segredo na URL.
 
 ## 6. Métricas de sucesso do MVP
 

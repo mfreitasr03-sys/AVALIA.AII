@@ -1,6 +1,6 @@
 # Anota.Ai — Modelo de dados
 
-> Schema: `supabase/migrations/20261205000000_initial_schema.sql` + `20261205010000_onboarding.sql`.
+> Schema: `supabase/migrations/` (`20261205000000_initial_schema` → `20261205030100_explicit_grants`).
 > Ao alterar o banco, crie uma nova migração e atualize este arquivo.
 
 São 12 tabelas no Postgres do Supabase, todas ligadas a `businesses` por `business_id`, o que isola cada cliente com Row Level Security (RLS). No MVP, 1 usuário = 1 negócio (`businesses.owner_id` único); multiusuário fica para a v2.
@@ -62,7 +62,7 @@ Trigger `on_auth_user_created` (em `auth.users`) cria o negócio a partir do `ra
 
 ### `whatsapp_connections`
 
-`provider` (`zapi` | `meta_cloud`), `instance_id` (único), `instance_token_secret_id` (referência ao Supabase Vault — nunca o token em texto puro), `phone_e164`, `status` (`pending_qr`, `connected`, `disconnected`, `banned`), `status_changed_at`, `last_alert_at` (controle do lembrete de 24h da RN-14).
+`provider` (`zapi` | `meta_cloud`), `instance_id` (único), `instance_token_secret_id` (referência ao Supabase Vault — nunca o token em texto puro), `phone_e164`, `status` (`pending_qr`, `connected`, `disconnected`, `error`, `banned` — ver `spec.md` §5.1), `last_error` (motivo mostrado ao dono), `status_changed_at`, `webhooks_registered_at` (webhooks da Z-API apontados para o app), `last_alert_at`.
 
 ### `templates`
 
@@ -98,6 +98,7 @@ Trigger `on_auth_user_created` (em `auth.users`) cria o negócio a partir do `ra
 | `first_clicked_at`, `click_count` | | RN-10 |
 | `reviewed_marked_at` | timestamptz | "avaliou" marcado pelo dono |
 | `is_test` | boolean | envio de teste, fora das métricas e do limite |
+| `claimed_at` | timestamptz | quando o worker reservou a mensagem (`sending`) |
 
 Escrita apenas pelo servidor (service role): o navegador só lê.
 
@@ -133,18 +134,33 @@ Contadores (`total_rows`, `valid_rows`, `error_rows`, `duplicate_rows`), `errors
 | `handle_new_user()` | trigger de signup em `auth.users`: cria o negócio (RN-01) |
 | `create_trial_subscription()` | trigger da RN-01: cria o trial de 7 dias |
 | `sent_this_month(business_id)` | contagem para o limite mensal (RN-18), no fuso do negócio |
-| `connect_whatsapp(instance_id, token)` | passo 4 do onboarding: guarda o token no Vault e grava `whatsapp_connections` do negócio logado |
+| `connect_whatsapp(instance_id, token)` | onboarding e configurações: guarda o token no Vault e grava `whatsapp_connections` do negócio logado (volta para `pending_qr`) |
+| `get_whatsapp_credentials(business_id)` | só service role: ID e token da Z-API (lidos do Vault) |
+| `claim_due_messages(limit)` | só service role: reserva mensagens vencidas, 1 por negócio, `SKIP LOCKED`, revalidando o status na linha travada (sem reserva dupla em execuções simultâneas); marca como `failed` as presas em `sending` há > 10 min |
+| `claim_message(message_id, business_id)` | só service role: reserva uma mensagem para "Disparar agora" |
+| `register_click(token, user_agent, ip_hash, is_bot)` | só service role: grava o clique e devolve o `review_url` (RN-10) |
+| `register_opt_out(business_id, phone, source)` | só service role: grava o opt-out e cancela os envios pendentes daquele telefone (RN-12) |
 
-## RLS
+## Permissões (GRANT) e RLS
 
-| Tabela | Usuário logado | Service role |
-| --- | --- | --- |
-| `businesses` | lê a própria linha; UPDATE só nas colunas editáveis (nome, tipo, contatos, Google, janela de envio, onboarding, termos); sem INSERT nem DELETE | tudo |
-| `customers`, `appointments`, `csv_imports`, `templates` (próprios) | lê e escreve | tudo |
-| `templates` (presets) | lê | tudo |
-| `messages`, `click_events`, `review_snapshots`, `opt_outs`, `subscriptions` | só lê | tudo |
-| `whatsapp_connections` | só lê; escrita pela função `connect_whatsapp` | tudo |
-| `webhook_events` | nada | tudo |
+Desde 30/10/2026 o Supabase não concede privilégios automáticos em tabelas e funções novas do schema `public`. A migração `20261205030100_explicit_grants.sql` parte de zero e concede só o necessário; **toda tabela ou função nova precisa dos seus GRANTs na mesma migração**. O GRANT decide o que cada papel pode fazer; a RLS decide quais linhas.
+
+| Tabela | `authenticated` (dono, com RLS) | `service_role` (servidor) | `anon` |
+| --- | --- | --- | --- |
+| `businesses` | SELECT; UPDATE só nas colunas editáveis (nome, tipo, contatos, Google, janela de envio, onboarding, termos); sem INSERT nem DELETE | tudo | nada |
+| `templates` | SELECT (presets + próprios), INSERT, UPDATE | tudo | nada |
+| `customers` | SELECT, DELETE (exclusão LGPD, cascata em atendimentos, mensagens e cliques) | tudo | nada |
+| `subscriptions`, `whatsapp_connections`, `appointments`, `messages`, `click_events`, `review_snapshots`, `opt_outs`, `csv_imports` | só SELECT | tudo | nada |
+| `webhook_events` | nada | tudo | nada |
+
+| Função | Quem executa |
+| --- | --- |
+| `my_business_id()` | `authenticated`, `service_role` (usada nas políticas de RLS) |
+| `connect_whatsapp` | `authenticated` |
+| `sent_this_month`, `get_whatsapp_credentials`, `claim_due_messages`, `claim_message`, `register_click`, `register_opt_out` | só `service_role` |
+| `handle_new_user`, `create_trial_subscription` | ninguém (funções de trigger) |
+
+Testes: `scripts/test-db.sh` (permissões de cada papel + corrida na reserva da fila).
 
 ## Consultas do painel
 

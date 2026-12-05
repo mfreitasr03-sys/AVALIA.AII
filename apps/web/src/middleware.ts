@@ -6,6 +6,7 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  // Tudo, menos arquivos estáticos e imagens.
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)"],
+  // Tudo, menos arquivos estáticos, o link curto (/r) e as rotas chamadas pela Z-API e pelo cron,
+  // que não usam sessão e não devem pagar a consulta de autenticação.
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|r/|api/webhooks/|api/jobs/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)"],
 };
