@@ -38,6 +38,14 @@ if [ -f "$ROOT/supabase/tests/credits.sql" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Envio incerto: send_uncertain só sai com confirmação
+# ---------------------------------------------------------------------------
+if [ -f "$ROOT/supabase/tests/uncertain.sql" ]; then
+  echo "== envio incerto"
+  $PSQL -f "$ROOT/supabase/tests/uncertain.sql"
+fi
+
+# ---------------------------------------------------------------------------
 # Corrida: claim_due_messages x claim_message ("Disparar agora") na mesma mensagem
 # ---------------------------------------------------------------------------
 echo "== corrida na reserva"
@@ -104,12 +112,12 @@ SQL
 mid() { $PSQL -c "select id from messages where token = 'CRDRACE$1'"; }
 left_credits() { $PSQL -c "select remaining from credit_grants g join businesses b on b.id = g.business_id where b.name = 'Corrida Credito'"; }
 race() { # $1 e $2: mensagens; a sessão 1 segura a transação por 2 s
-  $PSQL -c "begin; select reserve_credit('$1'); select pg_sleep(2); commit;" | head -1 > "$DATA/r1.out" &
+  $PSQL -c "begin; select reserve_credit('$1'); select pg_sleep(2); commit;" > "$DATA/r1.out" &
   local pid=$!
   sleep 0.7
   R2=$($PSQL -c "select reserve_credit('$2')")
   wait $pid
-  R1=$(cat "$DATA/r1.out")
+  R1=$(head -1 "$DATA/r1.out")
 }
 
 M2=$(mid 2); race "$M2" "$M2"; LEFT=$(left_credits)

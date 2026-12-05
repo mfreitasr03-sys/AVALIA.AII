@@ -117,8 +117,12 @@ describe("afterSendFailure (RN-13)", () => {
     expect(afterSendFailure(now, 3, transient)).toMatchObject({ kind: "fail", attempts: 4 });
   });
 
-  it("resultado incerto não reenvia sozinho: falha com orientação", () => {
-    expect(afterSendFailure(now, 0, { ...transient, uncertain: true })).toMatchObject({ kind: "fail", attempts: 1, reason: expect.stringMatching(/incerto/) });
+  it("resultado incerto vira 'uncertain': sem nova tentativa", () => {
+    expect(afterSendFailure(now, 0, { ...transient, uncertain: true })).toMatchObject({ kind: "uncertain", attempts: 1, reason: expect.stringMatching(/incerto/) });
+  });
+
+  it("falha confirmada continua no fluxo normal de nova tentativa", () => {
+    expect(afterSendFailure(now, 0, { ...transient, uncertain: false })).toMatchObject({ kind: "retry", attempts: 1 });
   });
 
   it("número inválido falha direto", () => {

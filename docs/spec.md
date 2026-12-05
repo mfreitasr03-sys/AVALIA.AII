@@ -188,10 +188,10 @@ Regras de acesso: sem sessão → `/login?next=...`; onboarding pendente → qua
 ### 4.1 Agendamento e envio
 
 - **RN-08 — Horário do envio:** `scheduled_for` = `served_at` + `delay_minutes` (60–2880, padrão 120). Fora da janela permitida (padrão 9h–20h, seg–sáb, `America/Sao_Paulo`), vai para a próxima abertura da janela.
-- **RN-09 — Antiduplicidade:** o mesmo telefone recebe no máximo 1 pedido por negócio a cada 30 dias. Um segundo atendimento no prazo é registrado, mas a mensagem fica `skipped_duplicate`.
+- **RN-09 — Antiduplicidade:** o mesmo telefone recebe no máximo 1 pedido por negócio a cada 30 dias. Um segundo atendimento no prazo é registrado, mas a mensagem fica `skipped_duplicate`. Envio incerto (`send_uncertain`) conta como possivelmente enviado.
 - **RN-11 — Ritmo anti-bloqueio:** o worker roda a cada 1 minuto e envia no máximo 1 mensagem por negócio por execução (intervalo ≥ 20 s por número garantido pela própria cadência), e no máximo 150 por dia por número. Excedentes passam para a próxima abertura da janela.
 - **RN-18 — Limite mensal:** no máximo 500 mensagens enviadas (`sent`) por negócio por mês-calendário, sem contar testes. Ao atingir o limite, novas mensagens ficam `skipped_quota` e o painel mostra alerta. Aos 90% o dono recebe aviso por e-mail.
-- **RN-13 — Falhas:** erro de envio gera até 3 novas tentativas (após 5 min, 30 min e 2h). Depois, `failed` com o motivo e alerta no painel. Número sem WhatsApp vai direto para `failed`. Só há nova tentativa quando a Z-API **recusou** o envio (resposta 4xx). Resultado **incerto** (falha de rede, timeout, 5xx ou resposta ilegível) pode ter entregado a mensagem: vira `failed` com orientação para conferir e usar "Disparar agora", sem reenvio automático.
+- **RN-13 — Falhas:** erro de envio gera até 3 novas tentativas (após 5 min, 30 min e 2h). Depois, `failed` com o motivo e alerta no painel. Número sem WhatsApp vai direto para `failed`. Só há nova tentativa quando a Z-API **recusou** o envio (resposta 4xx). Resultado **incerto** (falha de rede, timeout, 5xx ou resposta ilegível) pode ter entregado a mensagem: vira `send_uncertain`, sem reenvio automático. O reenvio exige ação explícita do dono ("Reenviar mesmo assim" + confirmação do risco de duplicidade), garantida no banco (`claim_message` com `p_confirm_uncertain`). Mensagem presa em `sending` há mais de 10 min também vira `send_uncertain`.
 - **RN-14 — WhatsApp desconectado:** o worker para de enviar daquele negócio; mensagens vencidas ficam `waiting_connection` e são reavaliadas a cada 15 min; o painel mostra o alerta (e-mail ao dono e lembrete de 24h: próximo incremento). Ao reconectar, a fila retoma respeitando RN-11; mensagens com mais de 72h de atraso em relação a atendimento + espera viram `skipped_stale`. Token recusado pela Z-API no envio leva a conexão para `error` sem gastar tentativa da mensagem.
 - **Montagem da mensagem:** no momento do envio, o worker lê o template ativo e substitui `{nome_cliente}` (primeiro nome, capitalizado), `{nome_negocio}` e `{link_avaliacao}` (= `{SHORT_LINK_BASE}/r/{token}`, token aleatório de 8 caracteres por mensagem), e acrescenta o rodapé de descadastro. **O texto montado não é salvo** (LGPD); fica registrado apenas o `template_id`.
 
@@ -215,7 +215,7 @@ Regras de acesso: sem sessão → `/login?next=...`; onboarding pendente → qua
   - Upgrade, cobrança ou compra só com autorização do cliente. Quando os pacotes recorrentes tornarem o plano atual mais caro que o superior, o painel recomenda o upgrade (sem fazer nada sozinho).
   - Os planos antigos (Mensal R$ 29,90 e Anual R$ 250,00) saem de venda; assinaturas existentes com esses planos ficam preservadas no histórico.
   - Consumo: 1 crédito reservado de forma atômica imediatamente antes do envio, só com assinatura elegível (trial dentro do prazo, ativa ou em atraso) e concessão vigente. Ordem: cota do trial/ciclo antes dos pacotes; entre pacotes, o que vence antes. Sem crédito, a mensagem fica `paused_quota` e é reavaliada a cada 15 min. Mensagem de teste não consome.
-  - Devolução: só quando a Z-API recusou o envio. Resultado incerto mantém o crédito consumido, e "Disparar agora" da mesma mensagem não cobra de novo. Crédito nunca volta para concessão revogada, expirada ou vencida.
+  - Devolução: só quando a Z-API recusou o envio. Resultado incerto mantém o crédito consumido, e o reenvio confirmado da mesma mensagem não cobra de novo. Crédito nunca volta para concessão revogada, expirada ou vencida.
   - A RN-18 (500/mês) continua como proteção contra abuso.
   - Cada concessão de créditos tem origem (trial, ciclo, pacote, ajuste), validade e, quando paga, o pagamento que a gerou; cada consumo, estorno e expiração fica num livro só de inclusão. Um pagamento gera no máximo uma concessão.
 
@@ -240,6 +240,7 @@ Regras de acesso: sem sessão → `/login?next=...`; onboarding pendente → qua
 | `scheduled` | Aguardando o horário | `sending`, `waiting_connection`, `paused_billing`, `canceled`, `skipped_*` |
 | `waiting_connection` | WhatsApp do negócio desconectado (RN-14) | `scheduled`, `skipped_stale` |
 | `paused_billing` | Trial vencido ou assinatura cancelada (RN-16) | `scheduled`, `skipped_stale` |
+| `send_uncertain` | Envio pode ter sido aceito pela Z-API (resposta perdida ou envio interrompido); conta como enviado para a RN-09 | `sending` só com confirmação explícita do dono |
 | `paused_quota` | Sem créditos utilizáveis (RN-19) | `sending` quando houver crédito, `skipped_stale` |
 | `sending` | Enviando para a Z-API | `sent`, `scheduled` (nova tentativa), `failed` |
 | `sent` | Aceita pela Z-API | final (entrega e leitura viram `delivered_at` e `read_at`) |

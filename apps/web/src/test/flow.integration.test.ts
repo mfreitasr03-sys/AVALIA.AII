@@ -548,7 +548,7 @@ describeIfDb("fluxo de ponta a ponta: conectar → cadastrar → cron → clique
     await sql("update messages set claimed_at = now() - interval '11 minutes' where status = 'sending'");
     await runCron();
     const fabi = await message("+5521944443333");
-    expect(fabi.status).toBe("failed");
+    expect(fabi.status).toBe("send_uncertain"); // presa em 'sending': pode ter sido entregue
     expect(fabi.failed_reason).toMatch(/Envio interrompido/);
     expect(zapi.sent.length).toBe(before + 1); // continua um único envio
   });
@@ -628,26 +628,47 @@ describeIfDb("fluxo de ponta a ponta: conectar → cadastrar → cron → clique
     expect(await available()).toBe(before - 1);
   });
 
-  it("créditos: resultado incerto não reenvia nem devolve; 'Disparar agora' reaproveita a reserva", async () => {
+  it("envio incerto: vira send_uncertain, sem reenvio nem devolução; bloqueia novo pedido em 30 dias; reenvio só confirmado", async () => {
     await register("Joana", "+5521922223333", true);
     const before = await available();
     const sentBefore = zapi.sent.length;
     zapi.failSend.push(502);
-    await runCron();
+    expect((await runCron()).body).toMatchObject({ uncertain: 1, sent: 0 });
     const joana = await message("+5521922223333");
-    expect(joana.status).toBe("failed");
+    expect(joana.status).toBe("send_uncertain");
     expect(joana.failed_reason).toMatch(/incerto/);
     expect(await openConsumes("+5521922223333")).toEqual({ open: 1, consumes: 1, refunds: 0 });
     expect(await available()).toBe(before - 1);
+
+    // cron nunca pega a mensagem incerta, mesmo vencida
+    await sql("update messages set scheduled_for = now() - interval '1 hour' where id = $1", [joana.id]);
+    expect((await runCron()).body).toMatchObject({ claimed: 0 });
+    expect(zapi.sent.length).toBe(sentBefore);
+
+    // RN-09: novo atendimento do mesmo telefone em 30 dias não gera outro envio
+    await register("Joana", "+5521922223333", true);
+    await sql("update messages m set scheduled_for = now() - interval '1 minute' from customers c where c.id = m.customer_id and c.phone_e164 = '+5521922223333' and m.id <> $1 and m.status = 'scheduled'", [joana.id]);
     await runCron();
-    expect(zapi.sent.length).toBe(sentBefore); // nada reenviado sozinho
+    const second = await message("+5521922223333");
+    expect(second.id).not.toBe(joana.id);
+    expect(second.status).toBe("skipped_duplicate");
+    expect(zapi.sent.length).toBe(sentBefore);
 
     const { createAdminClient } = await import("@/lib/supabase/admin");
     const { processClaimedMessage } = await import("@/lib/sending/worker");
     const admin = createAdminClient();
-    const { data } = await admin.rpc("claim_message", { p_message_id: joana.id, p_business_id: businessId });
+    // sem confirmação o banco recusa
+    const refused = await admin.rpc("claim_message", { p_message_id: joana.id, p_business_id: businessId });
+    expect(refused.data ?? []).toHaveLength(0);
+    // com confirmação explícita: reenvia sem nova cobrança
+    const { data } = await admin.rpc("claim_message", { p_message_id: joana.id, p_business_id: businessId, p_confirm_uncertain: true });
     expect((await processClaimedMessage(admin, data![0]!, { manual: true })).result).toBe("sent");
-    expect(await openConsumes("+5521922223333")).toEqual({ open: 1, consumes: 1, refunds: 0 }); // sem nova cobrança
+    expect(zapi.sent.length).toBe(sentBefore + 1);
+    const [ledger] = await sql<{ consumes: number; open: number }>(
+      "select count(*) filter (where entry_type = 'consume')::int as consumes, coalesce(-sum(amount), 0)::int as open from credit_ledger where message_id = $1",
+      [joana.id],
+    );
+    expect(ledger).toEqual({ consumes: 1, open: 1 });
     expect(await available()).toBe(before - 1);
   });
 

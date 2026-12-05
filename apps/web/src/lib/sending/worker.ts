@@ -16,7 +16,7 @@ type MessageUpdate = Database["public"]["Tables"]["messages"]["Update"];
 const HOLD_RECHECK_MS = 15 * 60_000;
 const DAY_MS = 86_400_000;
 
-export type ProcessOutcome = { messageId: string; result: "sent" | "skipped" | "held" | "rescheduled" | "retry" | "failed"; detail: string };
+export type ProcessOutcome = { messageId: string; result: "sent" | "skipped" | "held" | "rescheduled" | "retry" | "failed" | "uncertain"; detail: string };
 
 /**
  * Processa uma mensagem já reservada (status 'sending').
@@ -56,7 +56,8 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
   ]);
 
   const window = businessWindow(business);
-  const [optOut, recent, sentThisMonth, sentToday, availableCredits] = await Promise.all([
+  const duplicateSince = new Date(now.getTime() - SEND_RULES.duplicateWindowDays * DAY_MS).toISOString();
+  const [optOut, recent, recentUncertain, sentThisMonth, sentToday, availableCredits] = await Promise.all([
     admin
       .from("opt_outs")
       .select("id")
@@ -70,7 +71,17 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
       .eq("customer_id", message.customer_id)
       .eq("status", "sent")
       .neq("id", message.id)
-      .gte("sent_at", new Date(now.getTime() - SEND_RULES.duplicateWindowDays * DAY_MS).toISOString())
+      .gte("sent_at", duplicateSince)
+      .limit(1)
+      .then((r) => r.data ?? []),
+    // RN-09: envio incerto conta como possivelmente enviado (não gera outro pedido automático)
+    admin
+      .from("messages")
+      .select("id")
+      .eq("customer_id", message.customer_id)
+      .eq("status", "send_uncertain")
+      .neq("id", message.id)
+      .gte("claimed_at", duplicateSince)
       .limit(1)
       .then((r) => r.data ?? []),
     admin.rpc("sent_this_month", { p_business_id: businessId }).then((r) => {
@@ -98,7 +109,7 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
     dueAt: new Date(new Date(appointment.served_at).getTime() + business.delay_minutes * 60_000),
     hasConsent: customer.consent_at !== null,
     optedOut: optOut !== null,
-    sentRecentlyToSamePhone: recent.length > 0,
+    sentRecentlyToSamePhone: recent.length > 0 || recentUncertain.length > 0,
     subscriptionStatus: subscription?.status ?? null,
     trialEndsAt: subscription?.trial_ends_at ? new Date(subscription.trial_ends_at) : null,
     availableCredits,
@@ -181,7 +192,7 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
     });
 
     // Crédito só volta quando a Z-API recusou de forma confirmada. Resultado incerto mantém o consumo:
-    // a mensagem pode ter saído; "Disparar agora" reaproveita a mesma reserva, sem nova cobrança.
+    // a mensagem pode ter saído; o reenvio confirmado pelo dono reaproveita a mesma reserva, sem nova cobrança.
     if (!zapiError.uncertain && reservation !== "test") await releaseCredit(admin, message.id);
 
     if (zapiError.kind === "auth") {
@@ -201,6 +212,10 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
         failed_reason: outcome.reason,
       });
       return { messageId: message.id, result: "retry", detail: outcome.reason };
+    }
+    if (outcome.kind === "uncertain") {
+      await update(admin, message.id, { status: "send_uncertain", attempts: outcome.attempts, failed_reason: outcome.reason });
+      return { messageId: message.id, result: "uncertain", detail: outcome.reason };
     }
     if (outcome.kind === "hold") {
       await update(admin, message.id, {
@@ -316,7 +331,7 @@ export async function runSendQueue(admin: AdminClient, limit = 50, concurrency =
 
   const summary = outcomes.reduce<Record<ProcessOutcome["result"], number>>(
     (acc, o) => ({ ...acc, [o.result]: acc[o.result] + 1 }),
-    { sent: 0, skipped: 0, held: 0, rescheduled: 0, retry: 0, failed: 0 },
+    { sent: 0, skipped: 0, held: 0, rescheduled: 0, retry: 0, failed: 0, uncertain: 0 },
   );
   return { claimed: outcomes.length, ...summary };
 }

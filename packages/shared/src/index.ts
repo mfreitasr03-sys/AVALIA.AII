@@ -87,6 +87,7 @@ export const MESSAGE_STATUSES = [
   "paused_quota",
   "sending",
   "sent",
+  "send_uncertain",
   "failed",
   "canceled",
   "skipped_duplicate",

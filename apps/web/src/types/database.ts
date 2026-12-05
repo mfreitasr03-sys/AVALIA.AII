@@ -389,7 +389,7 @@ export type Database = {
         Returns: Database["public"]["Tables"]["messages"]["Row"][];
       };
       claim_message: {
-        Args: { p_message_id: string; p_business_id: string };
+        Args: { p_message_id: string; p_business_id: string; p_confirm_uncertain?: boolean };
         Returns: Database["public"]["Tables"]["messages"]["Row"][];
       };
       register_click: {

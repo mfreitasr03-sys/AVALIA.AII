@@ -164,8 +164,8 @@ Livro só de inclusão (sem UPDATE/DELETE para nenhum papel da API). `entry_type
 | `sent_this_month(business_id)` | contagem para o limite mensal (RN-18), no fuso do negócio |
 | `connect_whatsapp(instance_id, token)` | onboarding e configurações: guarda o token no Vault e grava `whatsapp_connections` do negócio logado (volta para `pending_qr`) |
 | `get_whatsapp_credentials(business_id)` | só service role: ID e token da Z-API (lidos do Vault) |
-| `claim_due_messages(limit)` | só service role: reserva mensagens vencidas, 1 por negócio, `SKIP LOCKED`, revalidando o status na linha travada (sem reserva dupla em execuções simultâneas); marca como `failed` as presas em `sending` há > 10 min |
-| `claim_message(message_id, business_id)` | só service role: reserva uma mensagem para "Disparar agora" |
+| `claim_due_messages(limit)` | só service role: reserva mensagens vencidas, 1 por negócio, `SKIP LOCKED`, revalidando o status na linha travada (sem reserva dupla em execuções simultâneas); marca como `send_uncertain` as presas em `sending` há > 10 min (podem ter sido entregues); nunca reserva `send_uncertain` |
+| `claim_message(message_id, business_id, confirm_uncertain = false)` | só service role: reserva uma mensagem para "Disparar agora"; `send_uncertain` só com `confirm_uncertain = true` |
 | `available_credits(business_id)` | só service role: saldo utilizável agora |
 | `reserve_credit(message_id)` | só service role: reserva 1 crédito antes do envio, com trava na assinatura; idempotente. Devolve `reserved`, `already_reserved`, `test`, `ineligible` ou `no_credit` |
 | `release_credit(message_id)` | só service role: devolve o consumo em aberto após recusa confirmada; `lost` se a concessão estiver encerrada ou vencida |

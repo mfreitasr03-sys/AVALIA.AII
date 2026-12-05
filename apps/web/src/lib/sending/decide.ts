@@ -118,12 +118,14 @@ export type SendErrorKind = "not_connected" | "auth" | "invalid_phone" | "transi
  *   a mensagem pode ter saído. Não reenvia sozinho nem devolve o crédito.
  */
 export const UNCERTAIN_SEND_REASON =
-  'Resultado do envio incerto. Confira no WhatsApp e use "Disparar agora" se não chegou (sem nova cobrança).';
+  "Envio incerto: a mensagem pode ter sido entregue. Confira no WhatsApp antes de reenviar.";
 
 export type FailureOutcome =
   | { kind: "retry"; at: Date; attempts: number; reason: string }
   | { kind: "fail"; attempts: number; reason: string }
-  | { kind: "hold"; status: "waiting_connection"; attempts: number; reason: string };
+  | { kind: "hold"; status: "waiting_connection"; attempts: number; reason: string }
+  /** Pode ter sido aceito: vira send_uncertain; sem nova tentativa nem devolução de crédito. */
+  | { kind: "uncertain"; attempts: number; reason: string };
 
 /** `attemptsBefore` = tentativas antes desta. Até 3 novas tentativas: +5 min, +30 min, +2 h. */
 export function afterSendFailure(
@@ -133,7 +135,7 @@ export function afterSendFailure(
 ): FailureOutcome {
   const attempts = attemptsBefore + 1;
   if (error.uncertain) {
-    return { kind: "fail", attempts, reason: UNCERTAIN_SEND_REASON };
+    return { kind: "uncertain", attempts, reason: UNCERTAIN_SEND_REASON };
   }
   if (error.kind === "not_connected" || error.kind === "auth") {
     return {
