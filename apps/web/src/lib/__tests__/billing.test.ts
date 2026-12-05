@@ -213,8 +213,35 @@ describe("Asaas: listSubscriptionCharges (GET /subscriptions/{id}/payments)", ()
       ["pay_b", "2027-02-28", false],
       ["pay_c", "2027-03-31", true],
     ]);
-    expect(f.calls.map((c) => new URL(c.url).searchParams.get("offset"))).toEqual(["0", "100"]);
+    // 1ª página trouxe 1 item: o próximo offset é 0 + 1
+    expect(f.calls.map((c) => new URL(c.url).searchParams.get("offset"))).toEqual(["0", "1"]);
   });
+
+  it("página com menos itens que o limit: próximo offset = offset + itens recebidos (nada é pulado)", async () => {
+    const ten = Array.from({ length: 10 }, (_, i) => ({ ...chargeDto, id: `pay_${String(i).padStart(2, "0")}`, dueDate: "2027-01-31" }));
+    const f = mockFetch(page(ten, true, 0), page([{ ...chargeDto, id: "pay_10", dueDate: "2027-02-28" }], true, 10), page([{ ...chargeDto, id: "pay_11", dueDate: "2027-03-31" }], false, 11));
+    const charges = await provider(f.fn).listSubscriptionCharges("sub_123");
+    expect(f.calls.map((c) => new URL(c.url).searchParams.get("offset"))).toEqual(["0", "10", "11"]);
+    expect(f.calls.every((c) => new URL(c.url).searchParams.get("limit") === "100")).toBe(true);
+    expect(charges).toHaveLength(12);
+  });
+
+  it.each(["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf"])(
+    "status e billingType %s não viram função/objeto (status 'unknown', forma 'any')",
+    async (value) => {
+      const f = mockFetch(page([{ ...chargeDto, status: value, billingType: value }]), json({ ...chargeDto, status: value, billingType: value }), json({ ...subscriptionDto, billingType: value }));
+      const p = provider(f.fn);
+      const [listed] = await p.listSubscriptionCharges("sub_123");
+      const single = await p.getCharge("pay_1");
+      const subscription = await p.getSubscription("sub_123");
+      for (const charge of [listed!, single]) {
+        expect(typeof charge.status).toBe("string");
+        expect(typeof charge.method).toBe("string");
+        expect(charge).toMatchObject({ status: "unknown", method: "any" });
+      }
+      expect(subscription.method).toBe("any");
+    },
+  );
 
   it("filtro de status e status sem correspondência no Asaas", async () => {
     const f = mockFetch(page([]));

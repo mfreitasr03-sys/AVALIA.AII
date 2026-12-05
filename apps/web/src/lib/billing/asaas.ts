@@ -55,6 +55,14 @@ const CHARGE_STATUS: Record<string, BillingChargeStatus> = {
   AWAITING_CHARGEBACK_REVERSAL: "chargeback",
 };
 
+/**
+ * Valor de um mapa só se a chave for PRÓPRIA do objeto. Sem isso, chaves vindas do provedor como
+ * "constructor", "toString" ou "__proto__" devolveriam funções/objetos herdados de Object.prototype.
+ */
+export function ownValue<V>(map: Readonly<Record<string, V>>, key: string): V | undefined {
+  return Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
 /** Centavos → reais com 2 casas, sem erro de ponto flutuante (2990 → 29.9). */
 export function centsToReais(cents: number): number {
   return Number((cents / 100).toFixed(2));
@@ -155,7 +163,7 @@ function toSubscription(d: z.infer<typeof subscriptionDto>): BillingSubscription
     status: d.status === "ACTIVE" ? "active" : d.status === "INACTIVE" ? "inactive" : "expired",
     amountCents: reaisToCents(d.value),
     cycle: "monthly",
-    method: METHOD_FROM_ASAAS[d.billingType] ?? "any",
+    method: ownValue(METHOD_FROM_ASAAS, d.billingType) ?? "any",
     nextDueDate: d.nextDueDate,
     externalReference: d.externalReference ?? null,
     deleted: d.deleted ?? false,
@@ -166,10 +174,10 @@ function toCharge(d: z.infer<typeof chargeDto>): BillingCharge {
     id: d.id,
     customerId: d.customer,
     subscriptionId: d.subscription ?? null,
-    status: CHARGE_STATUS[d.status] ?? "unknown",
+    status: ownValue(CHARGE_STATUS, d.status) ?? "unknown",
     amountCents: reaisToCents(d.value),
     dueDate: d.dueDate,
-    method: METHOD_FROM_ASAAS[d.billingType] ?? "any",
+    method: ownValue(METHOD_FROM_ASAAS, d.billingType) ?? "any",
     checkoutUrl: d.invoiceUrl ?? null,
     externalReference: d.externalReference ?? null,
     deleted: d.deleted ?? false,
@@ -378,9 +386,11 @@ export function createAsaasProvider(config: AsaasConfig): BillingProvider {
         if (!status) throw new BillingError(`Filtro de status não suportado: ${options.status}.`, "rejected");
       }
       const charges: BillingCharge[] = [];
+      // Próximo offset = offset atual + itens recebidos: não presume que o Asaas devolve sempre `limit` itens.
+      let offset = 0;
       for (let page = 0; page < SUBSCRIPTION_CHARGES_MAX_PAGES; page += 1) {
         const query = new URLSearchParams({
-          offset: String(page * SUBSCRIPTION_CHARGES_PAGE_SIZE),
+          offset: String(offset),
           limit: String(SUBSCRIPTION_CHARGES_PAGE_SIZE),
         });
         if (status) query.set("status", status);
@@ -392,6 +402,7 @@ export function createAsaasProvider(config: AsaasConfig): BillingProvider {
         if (result.data.length === 0) {
           throw new BillingError("Paginação inconsistente do Asaas (hasMore sem itens).", "unavailable");
         }
+        offset += result.data.length;
       }
       throw new BillingError(
         `Assinatura com mais de ${SUBSCRIPTION_CHARGES_MAX_PAGES * SUBSCRIPTION_CHARGES_PAGE_SIZE} cobranças: listagem interrompida.`,

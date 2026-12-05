@@ -75,7 +75,7 @@ timeout como inconclusivo, consultar antes de repetir e manter o mesmo `external
 
 - Retorna só cobranças **já geradas** (inclui removidas, com `deleted = true`), ordenadas por vencimento. A próxima
   cobrança da recorrência pode ainda não existir: o chamador nunca deve presumir uma data.
-- Paginação: segue `hasMore` com `offset`/`limit` (100 por página, até 10 páginas). A documentação do endpoint não lista
+- Paginação: segue `hasMore` com `offset`/`limit` (`limit` 100, até 10 páginas); o próximo `offset` é o atual + itens recebidos (não presume páginas cheias). A documentação do endpoint não lista
   `offset`/`limit` na requisição; o cliente usa a convenção das demais listagens do Asaas — **confirmar no sandbox**.
 - Só leitura: falhas são `unavailable`/`auth`/`not_found`, nunca `uncertain`.
 
@@ -93,6 +93,8 @@ timeout como inconclusivo, consultar antes de repetir e manter o mesmo `external
 | `PAYMENT_CHARGEBACK_REQUESTED`, `PAYMENT_CHARGEBACK_DISPUTE`, `PAYMENT_AWAITING_CHARGEBACK_REVERSAL` | `dispute` (`requested` / `in_dispute` / `awaiting_reversal`), sem efeito nesta etapa |
 | eventos conhecidos sem efeito (criação, visualização, split, risco etc.) | `ignored/irrelevant` |
 | qualquer outro | `ignored/unknown` |
+
+Mapas de status e forma de pagamento só aceitam chaves próprias (`ownValue` / `Object.hasOwn`): valores como `constructor` ou `__proto__` viram `unknown`/`any`/`other`, nunca funções ou objetos.
 
 Eventos relevantes exigem `payment.id`, `customer`, `billingType`, `value` (> 0) e `dueDate`; sem eles, o resultado é
 `{ ok: false, issues }` com só os caminhos dos campos (nunca os valores recebidos). Ordem e duplicidade são resolvidas

@@ -14,7 +14,7 @@
 // Nada disso é lido: o schema só extrai ids, valores, datas, forma de pagamento e status.
 
 import { z } from "zod";
-import { reaisToCents } from "./asaas";
+import { ownValue, reaisToCents } from "./asaas";
 import type { PaymentMethod } from "./types";
 
 export type FinancialAction = "confirmed" | "overdue" | "refunded" | "canceled";
@@ -127,7 +127,7 @@ function chargeFacts(p: z.infer<typeof payment>): ChargeFacts {
     paymentId: p.id,
     customerId: p.customer,
     subscriptionId: p.subscription ?? null,
-    method: METHOD[p.billingType] ?? "other",
+    method: ownValue(METHOD, p.billingType) ?? "other",
     amountCents: reaisToCents(p.value),
     dueDate: p.dueDate,
     originalDueDate: p.originalDueDate ?? null,

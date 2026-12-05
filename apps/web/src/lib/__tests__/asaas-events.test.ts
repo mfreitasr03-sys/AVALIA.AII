@@ -174,3 +174,41 @@ describe("normalizeAsaasEvent: objeto normalizado", () => {
     expect(e).toMatchObject({ charge: { subscriptionId: null, originalDueDate: null, amountCents: 800, externalReference: "pack:biz-1:x" } });
   });
 });
+
+describe("normalizeAsaasEvent: propriedades herdadas do JavaScript", () => {
+  const inherited = ["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf"];
+
+  it.each(inherited)("billingType %s não vira função/objeto: forma 'other' e conciliação, sem concessão", (billingType) => {
+    for (const event of ["PAYMENT_CONFIRMED", "PAYMENT_RECEIVED"]) {
+      const e = ok(body(event, billingType));
+      expect(e).toMatchObject({ kind: "reconcile", reason: "unsupported_method" });
+      if (!("charge" in e)) throw new Error("sem charge");
+      expect(typeof e.charge.method).toBe("string");
+      expect(e.charge.method).toBe("other");
+    }
+    // eventos sem dependência da forma de pagamento continuam com method string
+    const overdue = ok(body("PAYMENT_OVERDUE", billingType));
+    if (!("charge" in overdue)) throw new Error("sem charge");
+    expect(overdue.charge.method).toBe("other");
+  });
+
+  it.each(inherited)("evento %s é desconhecido", (event) => {
+    expect(ok({ id: "evt", event, payment: { id: "pay" } })).toMatchObject({ kind: "ignored", reason: "unknown" });
+  });
+
+  it("nenhum campo normalizado é função ou objeto inesperado", () => {
+    const walk = (value: unknown, path: string) => {
+      if (typeof value === "function") throw new Error(`função em ${path}`);
+      if (value && typeof value === "object") {
+        if (path !== "event" && path !== "event.charge") throw new Error(`objeto inesperado em ${path}`);
+        for (const [k, v] of Object.entries(value)) walk(v, `${path}.${k}`);
+      }
+    };
+    for (const billingType of inherited) {
+      for (const event of ["PAYMENT_CONFIRMED", "PAYMENT_RECEIVED", "PAYMENT_REFUNDED", "PAYMENT_CHARGEBACK_DISPUTE"]) {
+        walk(ok(body(event, billingType)), "event");
+      }
+    }
+  });
+});
+
