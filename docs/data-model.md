@@ -230,6 +230,8 @@ View **`billing_events_attention`** (só service role; `security_invoker`): even
 | `plan_offer(plan)` | só service role: créditos, preço e pacote dos planos vendáveis (planos antigos não retornam linha) |
 | `claim_billing_events(limit, provider = 'asaas', lease_seconds = 120)` | só service role: reserva atômica de eventos pendentes (`FOR UPDATE SKIP LOCKED`, condições revalidadas na linha travada), incrementa `attempts` e define `locked_until`; ignora esgotados e reservas vigentes |
 | `finish_billing_event(id, lock_token, result, reconcile_reason)` | só service role: conclui com o resultado, só com o token da reserva vigente; false se já concluído ou se a reserva passou a outro processador; nunca marca como resolvido |
+| `claim_billing_event(provider, external_id, lease_seconds = 120)` | só service role (C3d): reserva só o evento indicado (usado pelo webhook), com as mesmas regras de `claim_billing_events`; não reserva se houver evento anterior pendente do mesmo `payment_id` |
+| `requeue_billing_event(id)` | só service role, operação manual (C3d): devolve à fila um evento esgotado e não reservado (zera `attempts` e `error`); não conclui nem altera resultado; false para concluído, não esgotado ou reservado |
 | `fail_billing_event(id, lock_token, error)` | só service role: falha recuperável, só com o token da reserva vigente — mantém pendente, libera a reserva, guarda o motivo técnico (até 500 caracteres) |
 | `apply_payment_event(...)` | só service role: aplica evento de pagamento normalizado, com ciclo por datas civis de vencimento (ver `payments`) |
 | `sp_midnight(date)`, `sp_month_index(timestamptz)` | só service role: meia-noite e mês civil em `America/Sao_Paulo`, independentes do TimeZone da sessão |

@@ -1,6 +1,6 @@
 import "server-only";
-// Processador da fila de eventos financeiros (C3c). Usado pelo webhook logo após gravar o evento e,
-// depois, pelo job de recuperação (C3d). Trabalha só com os metadados gravados (nunca com o corpo bruto),
+// Processador da fila de eventos financeiros (C3c). O webhook processa só o evento recebido
+// (processBillingEvent); a retomada de pendentes é do job de recuperação (C3d, processPendingBillingEvents). Trabalha só com os metadados gravados (nunca com o corpo bruto),
 // então qualquer evento pendente pode ser retomado.
 //
 // Para cada evento reservado (claim_billing_events, com lock_token):
@@ -46,7 +46,28 @@ export async function processPendingBillingEvents(
     p_provider: BILLING_PROVIDER,
   });
   if (error) throw new Error(`claim_billing_events: ${error.code ?? error.message}`);
-  const events = data ?? [];
+  return processClaimed(admin, provider, data ?? []);
+}
+
+/**
+ * Processa só um evento (o que o webhook acabou de gravar). Não reserva nada se ele já foi concluído,
+ * está reservado, esgotou as tentativas ou há evento anterior pendente do mesmo pagamento: nesses casos
+ * a retomada fica com o job de recuperação (processPendingBillingEvents, em ordem de chegada).
+ */
+export async function processBillingEvent(
+  admin: AdminClient,
+  provider: () => BillingProvider,
+  externalId: string,
+): Promise<ProcessSummary> {
+  const { data, error } = await admin.rpc("claim_billing_event", {
+    p_provider: BILLING_PROVIDER,
+    p_external_id: externalId,
+  });
+  if (error) throw new Error(`claim_billing_event: ${error.code ?? error.message}`);
+  return processClaimed(admin, provider, data ?? []);
+}
+
+async function processClaimed(admin: AdminClient, provider: () => BillingProvider, events: EventRow[]): Promise<ProcessSummary> {
   const summary: ProcessSummary = { claimed: events.length, finished: 0, failed: 0, lost: 0 };
 
   // Em ordem de chegada (claim já ordena): eventos do mesmo pagamento são aplicados na sequência recebida.

@@ -387,7 +387,25 @@ export type Database = {
         Relationships: [];
       };
     };
-    Views: Record<string, never>;
+    Views: {
+      billing_events_attention: {
+        Row: {
+          id: number;
+          provider: string;
+          external_id: string;
+          event_type: string;
+          payment_id: string | null;
+          attention: "reconciliation" | "exhausted" | "retrying";
+          result: string | null;
+          reconcile_reason: string | null;
+          error: string | null;
+          attempts: number;
+          created_at: string;
+          processed_at: string | null;
+        };
+        Relationships: [];
+      };
+    };
     Functions: {
       my_business_id: { Args: Record<string, never>; Returns: string };
       connect_whatsapp: { Args: { p_instance_id: string; p_token: string }; Returns: undefined };
@@ -407,6 +425,11 @@ export type Database = {
         Returns: boolean;
       };
       fail_billing_event: { Args: { p_id: number; p_lock_token: string; p_error: string }; Returns: boolean };
+      claim_billing_event: {
+        Args: { p_provider: string; p_external_id: string; p_lease_seconds?: number };
+        Returns: Database["public"]["Tables"]["webhook_events"]["Row"][];
+      };
+      requeue_billing_event: { Args: { p_id: number }; Returns: boolean };
       plan_credits: { Args: { p_plan: string }; Returns: number | null };
       apply_payment_event: {
         Args: {

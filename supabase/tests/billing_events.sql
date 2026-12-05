@@ -150,3 +150,60 @@ set role anon;
 select pg_temp.expect_error('anon reserva eventos', 'select * from claim_billing_events(1)', '42501');
 select pg_temp.expect_error('anon lê a view', 'select * from billing_events_attention', '42501');
 reset role;
+
+-- ================================================================ C3d: recuperação
+-- Isolado dos eventos acima: provider próprio ('asaas_c3d'); a função não depende de provider fixo.
+set role service_role;
+insert into webhook_events (provider, external_id, event_type, payload, created_at) values
+  ('asaas_c3d', 'r_old',   'PAYMENT_CONFIRMED', '{"payment_id":"pay_r1"}', now() - interval '10 min'),
+  ('asaas_c3d', 'r_new',   'PAYMENT_REFUNDED',  '{"payment_id":"pay_r1"}', now() - interval '5 min'),
+  ('asaas_c3d', 'r_other', 'PAYMENT_RECEIVED',  '{"payment_id":"pay_r2"}', now() - interval '1 min');
+
+-- ---------------------------------------------------------------- claim_billing_event (um evento)
+select pg_temp.check('claim por id: evento posterior do mesmo pagamento espera o anterior pendente',
+  not exists (select 1 from claim_billing_event('asaas_c3d', 'r_new')));
+select pg_temp.check('claim por id: não reservado não gasta tentativa', (select attempts from webhook_events where external_id = 'r_new') = 0);
+select pg_temp.check('claim por id: só o evento pedido (outros pendentes intocados)',
+  (select array_agg(external_id) from claim_billing_event('asaas_c3d', 'r_other')) = array['r_other']);
+select pg_temp.check('claim por id: attempts=1, reserva e token',
+  (select attempts = 1 and locked_until > now() and lock_token is not null from webhook_events where external_id = 'r_other')
+  and (select attempts from webhook_events where external_id = 'r_old') = 0);
+select pg_temp.check('claim por id: reservado não é reservado de novo', not exists (select 1 from claim_billing_event('asaas_c3d', 'r_other')));
+select pg_temp.check('claim por id: inexistente → nada', not exists (select 1 from claim_billing_event('asaas_c3d', 'nao_existe')));
+select pg_temp.expect_error('claim por id: prazo inválido', $q$select * from claim_billing_event('asaas_c3d', 'r_other', 5)$q$, '22023');
+
+-- concluído o anterior, o posterior pode ser reservado
+select finish_billing_event((select id from webhook_events where external_id = 'r_old'),
+  (select lock_token from claim_billing_event('asaas_c3d', 'r_old')), 'applied');
+select pg_temp.check('claim por id: anterior concluído libera o posterior',
+  (select array_agg(external_id) from claim_billing_event('asaas_c3d', 'r_new')) = array['r_new']);
+select pg_temp.check('claim por id: concluído não é reservado', not exists (select 1 from claim_billing_event('asaas_c3d', 'r_old')));
+
+-- ---------------------------------------------------------------- esgotado e requeue_billing_event
+insert into webhook_events (provider, external_id, event_type, payload, attempts, error)
+values ('asaas_c3d', 'r_exh', 'PAYMENT_RECEIVED', '{"payment_id":"pay_r3"}', billing_event_max_attempts(), 'assinatura sem vínculo');
+select pg_temp.check('esgotado: claim em lote não pega', not exists (select 1 from claim_billing_events(100, 'asaas_c3d') where external_id = 'r_exh'));
+select pg_temp.check('esgotado: claim por id não pega', not exists (select 1 from claim_billing_event('asaas_c3d', 'r_exh')));
+select pg_temp.check('requeue: evento não esgotado → false',
+  not requeue_billing_event((select id from webhook_events where external_id = 'r_new')));
+select pg_temp.check('requeue: evento concluído → false',
+  not requeue_billing_event((select id from webhook_events where external_id = 'r_old')));
+select pg_temp.check('requeue: esgotado → true', requeue_billing_event((select id from webhook_events where external_id = 'r_exh')));
+select pg_temp.check('requeue: zera tentativas e erro, sem concluir nem alterar resultado',
+  (select attempts = 0 and error is null and processed_at is null and result is null and lock_token is null
+     from webhook_events where external_id = 'r_exh'));
+select pg_temp.check('requeue: volta a ser reservado', (select array_agg(external_id) from claim_billing_event('asaas_c3d', 'r_exh')) = array['r_exh']);
+update webhook_events set attempts = billing_event_max_attempts() where external_id = 'r_exh';
+select pg_temp.check('requeue: esgotado mas com reserva vigente → false',
+  not requeue_billing_event((select id from webhook_events where external_id = 'r_exh')));
+reset role;
+
+set role authenticated;
+set request.jwt.claim.sub = '00000000-0000-0000-0000-0000000000a1';
+select pg_temp.expect_error('dono reserva evento por id', $q$select * from claim_billing_event('asaas', 'x')$q$, '42501');
+select pg_temp.expect_error('dono reabre evento', 'select requeue_billing_event(1)', '42501');
+reset role;
+set role anon;
+select pg_temp.expect_error('anon reserva evento por id', $q$select * from claim_billing_event('asaas', 'x')$q$, '42501');
+select pg_temp.expect_error('anon reabre evento', 'select requeue_billing_event(1)', '42501');
+reset role;

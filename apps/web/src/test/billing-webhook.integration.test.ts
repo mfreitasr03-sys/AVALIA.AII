@@ -335,7 +335,7 @@ describeIfDb("webhook Asaas: rota → fila → apply_payment_event", () => {
     expect(pending!.error).toMatch(/apply_payment_event falhou \(08006\)/);
     faults.failApply = 0;
 
-    const retried = await webhook(body); // reentrega do Asaas (ou qualquer evento) processa a fila
+    const retried = await webhook(body); // reentrega do mesmo evento o retoma (outros pendentes: job da C3d)
     expect(retried.body).toMatchObject({ duplicate: true, processed: true, result: "applied" });
     expect(await count("select 1 from credit_grants g join payments p on p.id = g.payment_id where p.provider_payment_id = 'pay_W2'")).toBe(1);
   });

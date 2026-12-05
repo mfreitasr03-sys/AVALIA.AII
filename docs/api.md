@@ -105,7 +105,7 @@ Asaas (`POST /api/webhooks/asaas`):
 - Autenticação: cabeçalho `asaas-access-token` comparado em tempo constante com `ASAAS_WEBHOOK_TOKEN` (sem ele configurado: `503`; token errado: `401`). O Asaas não assina o corpo: use HTTPS e, se possível, allowlist de IP na borda.
 - Corpo validado com Zod e normalizado por `normalizeAsaasEvent`: inválido → `400`; irrelevante/desconhecido e `PAYMENT_CONFIRMED` de Pix/boleto → `200 {ignored:true}` sem gravar.
 - Eventos financeiros, de conciliação e de disputa: gravados em `webhook_events` (id do evento do Asaas = `external_id`; só metadados: ids, valor em centavos, vencimentos, forma de pagamento, motivo, `dateCreated` e `externalReference` só nos formatos do produto) **antes** da resposta. Falha ao gravar → `500` (o Asaas reenvia). Mesmo id de evento → `duplicate: true`.
-- Depois de gravar, processa a fila (`claim_billing_events` → `apply_payment_event` → `finish/fail_billing_event` com o `lock_token`) e responde `200 {received, duplicate, processed, result, queue}`. Falha de processamento não vira erro HTTP: o evento fica pendente para a próxima entrega (ou o job da C3d).
+- Depois de gravar, processa só esse evento (`claim_billing_event` → `apply_payment_event` → `finish/fail_billing_event` com o `lock_token`) e responde `200 {received, duplicate, processed, result, queue}`. Se houver evento anterior pendente do mesmo pagamento, não processa (o job aplica na ordem). Falha de processamento não vira erro HTTP: o evento fica pendente para a reentrega ou o job `/api/jobs/billing-events`.
 - Vínculo: assinatura por `subscriptions.provider_subscription_id`; pacote por `externalReference` `pack:<business_id>:<purchase_id>` (dois uuids gerados pelo servidor); plano e pacote identificados pelo valor (o banco revalida). Sem vínculo ou sem a próxima cobrança gerada no Asaas: pendente (nova tentativa). Pagamento já registrado usa o ciclo gravado em `payments`, sem consultar o Asaas. Conciliação (reembolso parcial, estorno em andamento, restauração, recebimento em dinheiro desfeito, forma de pagamento não vendida) e disputa: `reconcile_*`, sem alterar créditos.
 
 Z-API (LGPD): o `payload` gravado é só um registro mínimo de metadados, nunca o corpo recebido. Mensagens recebidas que não são pedido de descadastro (conversas comuns, mensagens do próprio negócio, grupos) respondem `200 {ignored:true}` e não são gravadas nem processadas. Para o SAIR grava-se `{instanceId, messageId, command: "opt_out", momment}`, sem texto nem telefone; para status, `{instanceId, status, ids, momment}`; para conexão/desconexão, `{instanceId, connected | error, momment}`. Erros registrados em `webhook_events.error` e nos logs não contêm telefone nem texto.
@@ -121,9 +121,12 @@ Z-API (LGPD): o `payload` gravado é só um registro mínimo de metadados, nunca
 
 Implementado: `GET|POST /api/jobs/send` com `Authorization: Bearer <CRON_SECRET>`, a cada 1 minuto. Resposta: `{ ok, claimed, sent, skipped, held, rescheduled, retry, failed, ms }`. Agendamento: `supabase/cron/schedule-send.sql` (pg_cron + pg_net). Na Vercel, o Cron por minuto exige plano Pro.
 
+Implementado: `GET|POST /api/jobs/billing-events` com `Authorization: Bearer <CRON_SECRET>`, a cada 5 minutos (`supabase/cron/schedule-billing-events.sql`). Resposta só com contagens: `{ ok, claimed, finished, failed, lost, batches, attention: { retrying, exhausted, reconciliation }, ms }`; `401` sem o segredo; `500` se a fila ou a view falharem.
+
 | Job | Frequência | Rota | O que faz |
 | --- | --- | --- | --- |
 | Worker de envio | a cada 1 min | `/api/jobs/send` | Processa a fila na ordem de checagem da `spec.md` §5 |
+| Eventos financeiros | a cada 5 min | `/api/jobs/billing-events` | Retoma pendentes de `webhook_events` (C3d, `docs/billing.md`) |
 | Avaliações | diário, 6h | `/api/jobs/reviews` | Grava `review_snapshots` (RN-15) |
 | Trial | diário, 9h | `/api/jobs/trial` | Avisos dos dias 5 e 7; marca `expired` (RN-16) |
 | Limpeza | diário, 3h | `/api/jobs/cleanup` | `skipped_stale` (> 72h), apaga `click_events` > 90 dias, contas excluídas há 30 dias |

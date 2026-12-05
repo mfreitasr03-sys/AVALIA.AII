@@ -103,8 +103,8 @@ no banco (`duplicate`, `ignored_stale`).
 ## Webhook e fila (C3c)
 
 `POST /api/webhooks/asaas` (detalhes em `docs/api.md`) grava os eventos relevantes em `webhook_events` com
-`toEventMetadata` (só metadados) e chama `processPendingBillingEvents` (`lib/billing/process-events.ts`), que
-trabalha só com os metadados gravados — qualquer evento pendente pode ser retomado (C3d).
+`toEventMetadata` (só metadados) e processa **só esse evento** (`processBillingEvent`, `lib/billing/process-events.ts`),
+que trabalha só com os metadados gravados — qualquer evento pendente pode ser retomado pelo job da C3d.
 
 - Ciclo da assinatura:
   - pagamento **já registrado** em `payments`: usa o ciclo gravado (`period_start`/`period_end`, convertidos para data
@@ -118,3 +118,23 @@ trabalha só com os metadados gravados — qualquer evento pendente pode ser ret
   (`saoPauloLocalToIso`); formato inválido → `null` (o banco usa o horário do processamento).
 - Resultados: `applied` / `duplicate` / `ignored_stale` / `reconcile_*` / `rejected_*` (de `apply_payment_event` ou
   da resolução: `rejected_unknown_amount`, `rejected_customer_mismatch`, `rejected_invalid_metadata`).
+
+## Recuperação da fila (C3d)
+
+`GET|POST /api/jobs/billing-events` (`Bearer <CRON_SECRET>`, a cada 5 min — `supabase/cron/schedule-billing-events.sql`)
+chama `recoverBillingEvents` (`lib/billing/recover-events.ts`): lotes de 25 por `claim_billing_events` (ordem de chegada,
+`SKIP LOCKED`, `lock_token`), com o mesmo processador do webhook. Novo lote só se o anterior veio cheio e todo concluído
+(um evento que falhou é liberado na hora e não pode ser reservado de novo na mesma execução); orçamento de 40 s.
+
+- Webhook leve: `claim_billing_event(provider, external_id)` reserva só o evento recebido e **não** reserva se houver
+  evento anterior pendente do mesmo pagamento — o job aplica os dois na ordem recebida. Entregas de outros eventos não
+  gastam tentativas de pendentes antigos.
+- Sem duplicidade: concorrência por `SKIP LOCKED` + `lock_token` (fencing); `apply_payment_event` é idempotente
+  (`duplicate`) e o evento concluído nunca é reservado de novo.
+- Separação (contagens na resposta, por `billing_events_attention`):
+  - `retrying`: falha recuperável (vínculo ausente, próxima cobrança não gerada, Asaas/banco indisponível) — nova tentativa
+    na próxima execução, até `billing_event_max_attempts()` (5, ~25 min);
+  - `exhausted`: tentativas esgotadas, não é mais reservado. Corrigida a causa, reabrir manualmente (SQL Editor, service
+    role): `select requeue_billing_event(<id>);` — zera tentativas e erro; a aplicação continua sendo do processador;
+  - `reconciliation`: concluído com `reconcile_*`/`rejected_*`, sem efeito em créditos; conciliação humana
+    (`resolved_at`). Nunca reprocessado.
