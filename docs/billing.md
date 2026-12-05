@@ -27,6 +27,20 @@ Valores em centavos; datas `YYYY-MM-DD`; retornos normalizados, sem dados pessoa
 | `cancelSubscription` | `DELETE /subscriptions/{id}` |
 | `createCharge`, `getCharge`, `findChargeByExternalReference` | `POST /payments`, `GET /payments/{id}`, `GET /payments?externalReference=` |
 
+### Ressalvas da documentação do Asaas (pré-requisitos da etapa C4)
+
+- **`updateSubscription` (alteração de valor):** o campo `value` **não aparece na especificação formal do corpo**
+  do `PUT /subscriptions/{id}` (só na resposta), embora o texto da documentação mencione a alteração de valor.
+  Em assinatura com **cartão de crédito**, alterar o valor (ou o vencimento) **exige tokenização habilitada**;
+  sem ela, o Asaas recusa (`rejected`) e nada muda. `updatePendingPayments: false` (padrão) aplica a mudança só
+  às próximas cobranças. **A alteração de valor precisa ser validada no sandbox antes da etapa C4**
+  (upgrade/downgrade).
+- **`cancelSubscription`:** o `DELETE /subscriptions/{id}` encerra a recorrência **imediatamente**. A documentação
+  do Asaas **diverge** sobre as cobranças pendentes e vencidas: a referência do endpoint diz que são removidas
+  junto; o FAQ diz que as já existentes continuam seguindo seu fluxo. Nenhum dos dois comportamentos deve ser
+  presumido. O **cancelamento no fim do ciclo** será implementado pela aplicação na etapa C4, executando o
+  `DELETE` somente no momento adequado (fim do período pago).
+
 `BillingCharge.checkoutUrl` é a página de pagamento hospedada pelo Asaas (`invoiceUrl`): dados de cartão
 não passam pelo servidor do Anota.Ai.
 

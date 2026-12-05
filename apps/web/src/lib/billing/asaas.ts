@@ -308,6 +308,13 @@ export function createAsaasProvider(config: AsaasConfig): BillingProvider {
     findSubscriptionByExternalReference(externalReference) {
       return findOne("/subscriptions", externalReference, subscriptionDto, toSubscription);
     },
+    // PUT /subscriptions/{id}. Atenção (docs oficiais do Asaas):
+    // - `value` NÃO aparece na especificação formal do corpo do PUT (só na resposta), embora o texto da
+    //   documentação mencione a alteração de valor. Comportamento a confirmar.
+    // - Em assinatura com cartão de crédito, alterar o valor (ou o vencimento) exige tokenização habilitada;
+    //   sem ela, a recusa chega como BillingError "rejected" e nada muda.
+    // - updatePendingPayments=false (padrão): a mudança vale só para as próximas cobranças.
+    // Pré-requisito da etapa C4 (upgrade/downgrade): validar a alteração de valor no sandbox.
     async updateSubscription(id, input: UpdateSubscriptionInput) {
       const data = parseInput(subscriptionUpdate, input);
       const dto = await request("PUT", `/subscriptions/${idPath(id)}`, subscriptionDto, {
@@ -317,6 +324,11 @@ export function createAsaasProvider(config: AsaasConfig): BillingProvider {
       });
       return toSubscription(dto);
     },
+    // DELETE /subscriptions/{id}: encerra a recorrência IMEDIATAMENTE (não é "cancelar no fim do ciclo").
+    // A documentação do Asaas diverge sobre cobranças pendentes/vencidas: a referência do endpoint diz que
+    // são removidas junto; o FAQ diz que as já existentes seguem seu fluxo. Não presumir nenhum dos dois.
+    // Cancelamento no fim do ciclo é responsabilidade da aplicação (etapa C4): chamar este método só no
+    // momento adequado (fim do período pago).
     async cancelSubscription(id) {
       const dto = await request("DELETE", `/subscriptions/${idPath(id)}`, deleteDto);
       return { id: dto.id, canceled: dto.deleted };
