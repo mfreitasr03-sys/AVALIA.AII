@@ -1,0 +1,384 @@
+// Fluxo completo do critério de aceite, com o código real do app:
+// conectar Z-API (token inválido → erro → retry) → cadastrar cliente → cron dispara → status → clique,
+// mais opt-out "SAIR", limite mensal e token revogado durante o envio.
+//
+// Banco: Postgres 16 real com as migrações (scripts/test-integration.sh).
+// API REST do Supabase: tradutor mínimo em src/test/fake-postgrest.ts (sem Docker).
+// Z-API: simulada em memória neste arquivo.
+
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { NextRequest } from "next/server";
+import { Pool } from "pg";
+import { createFakePostgrest } from "./fake-postgrest";
+
+const DATABASE_URL = process.env.DATABASE_URL;
+const SUPABASE_URL = "http://supabase.test";
+const ZAPI_URL = "http://zapi.test";
+
+Object.assign(process.env, {
+  NEXT_PUBLIC_SUPABASE_URL: SUPABASE_URL,
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon",
+  SUPABASE_SERVICE_ROLE_KEY: "service",
+  ZAPI_BASE_URL: ZAPI_URL,
+  ZAPI_WEBHOOK_SECRET: "whsec-teste",
+  CRON_SECRET: "cron-teste",
+  NEXT_PUBLIC_APP_URL: "https://app.anota.test",
+  NEXT_PUBLIC_SHORT_LINK_BASE: "https://anota.test",
+  CLICK_IP_HASH_SALT: "sal-teste",
+});
+
+// ---------------------------------------------------------------------------
+// Z-API simulada
+// ---------------------------------------------------------------------------
+const zapi = {
+  instanceId: "3C0FFEE1234567890ABC",
+  token: "TOKEN-VALIDO-123",
+  connected: false,
+  sent: [] as { phone: string; message: string; messageId: string }[],
+  webhookUrl: null as string | null,
+};
+
+function zapiFetch(url: URL, init: RequestInit | undefined): Response {
+  const match = /^\/instances\/([^/]+)\/token\/([^/]+)\/(.+)$/.exec(url.pathname);
+  if (!match) return new Response("not found", { status: 404 });
+  const [, instanceId, token, endpoint] = match;
+  if (instanceId !== zapi.instanceId || token !== zapi.token) {
+    return Response.json({ error: "Instance not found" }, { status: 404 });
+  }
+  switch (endpoint) {
+    case "status":
+      return Response.json(
+        zapi.connected
+          ? { connected: true, error: "You are already connected", smartphoneConnected: true }
+          : { connected: false, error: "You are not connected", smartphoneConnected: false },
+      );
+    case "qr-code/image":
+      return Response.json({ value: "data:image/png;base64,QRFAKE" });
+    case "update-every-webhooks":
+      zapi.webhookUrl = (JSON.parse(String(init?.body)) as { value: string }).value;
+      return Response.json({ value: true });
+    case "send-text": {
+      if (!zapi.connected) return Response.json({ error: "You are not connected" }, { status: 400 });
+      const body = JSON.parse(String(init?.body)) as { phone: string; message: string };
+      const messageId = `WAMSG${zapi.sent.length + 1}`;
+      zapi.sent.push({ ...body, messageId });
+      return Response.json({ zaapId: `Z${messageId}`, messageId, id: messageId });
+    }
+    default:
+      return new Response("not found", { status: 404 });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Infra
+// ---------------------------------------------------------------------------
+let pool: Pool;
+let businessId = "";
+const OWNER = "00000000-0000-0000-0000-00000000f10a";
+
+async function sql<T extends Record<string, unknown> = Record<string, unknown>>(text: string, values: unknown[] = []) {
+  return (await pool.query<T>(text, values)).rows;
+}
+
+/** Executa SQL como o usuário logado (papel authenticated + sub do JWT), como o app faria pelo navegador. */
+async function asOwner(text: string, values: unknown[] = []) {
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    await client.query("set local role authenticated");
+    await client.query(`set local request.jwt.claim.sub = '${OWNER}'`);
+    const res = await client.query(text, values);
+    await client.query("commit");
+    return res.rows;
+  } catch (error) {
+    await client.query("rollback");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function message(phone: string) {
+  const rows = await sql<{
+    id: string;
+    status: string;
+    token: string;
+    failed_reason: string | null;
+    provider_message_id: string | null;
+    delivered_at: Date | null;
+    read_at: Date | null;
+    click_count: number;
+    first_clicked_at: Date | null;
+  }>(
+    `select m.* from messages m join customers c on c.id = m.customer_id
+      where c.phone_e164 = $1 order by m.created_at desc limit 1`,
+    [phone],
+  );
+  const row = rows[0];
+  if (!row) throw new Error(`sem mensagem para ${phone}`);
+  return row;
+}
+
+async function connection() {
+  const rows = await sql<{ status: string; last_error: string | null; phone_e164: string | null; webhooks_registered_at: Date | null }>(
+    "select * from whatsapp_connections where business_id = $1",
+    [businessId],
+  );
+  return rows[0];
+}
+
+async function register(name: string, phone: string, consent: boolean) {
+  const { createAdminClient } = await import("@/lib/supabase/admin");
+  const { registerAppointments } = await import("@/lib/appointments");
+  const [business] = await sql("select * from businesses where id = $1", [businessId]);
+  const toIso = (v: unknown) => (v instanceof Date ? v.toISOString() : v);
+  const row = Object.fromEntries(Object.entries(business ?? {}).map(([k, v]) => [k, toIso(v)]));
+  return registerAppointments(
+    createAdminClient(),
+    row as never,
+    [{ name, phone, servedAt: new Date(Date.now() - 3 * 3_600_000), consentSource: consent ? "manual" : null }],
+    "manual",
+  );
+}
+
+async function runCron(secret = "cron-teste") {
+  const { GET } = await import("@/app/api/jobs/send/route");
+  const res = await GET(new NextRequest("https://app.anota.test/api/jobs/send", { headers: { authorization: `Bearer ${secret}` } }));
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+}
+
+async function webhook(payload: unknown, secret = "whsec-teste") {
+  const { POST } = await import("@/app/api/webhooks/zapi/route");
+  const res = await POST(
+    new NextRequest(`https://app.anota.test/api/webhooks/zapi?secret=${secret}`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+      headers: { "content-type": "application/json" },
+    }),
+  );
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+}
+
+async function sync(withQr: boolean) {
+  const { createAdminClient } = await import("@/lib/supabase/admin");
+  const { syncConnection } = await import("@/lib/whatsapp/service");
+  return syncConnection(createAdminClient(), businessId, { withQr });
+}
+
+const describeIfDb = DATABASE_URL ? describe : describe.skip;
+
+describeIfDb("fluxo de ponta a ponta: conectar → cadastrar → cron → clique", () => {
+  const realFetch = globalThis.fetch;
+
+  beforeAll(async () => {
+    pool = new Pool({ connectionString: DATABASE_URL });
+    const fakeSupabase = createFakePostgrest(pool, { role: "service_role" });
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.origin === SUPABASE_URL) return fakeSupabase(input, init);
+      if (url.origin === ZAPI_URL) return zapiFetch(url, init);
+      throw new Error(`fetch inesperado no teste: ${url}`);
+    }) as typeof fetch;
+
+    // Cadastro: o trigger cria o negócio e o trial.
+    await sql("insert into auth.users (id, raw_user_meta_data) values ($1, $2)", [
+      OWNER,
+      JSON.stringify({ business_name: "Salão da Ana", owner_whatsapp: "+5521999990000" }),
+    ]);
+    // Onboarding concluído, feito como o usuário (RLS + permissões de coluna).
+    await asOwner(
+      `update businesses set segment = 'salao', phone_e164 = '+5521988887777',
+         review_url = 'https://search.google.com/local/writereview?placeid=ChIJtesteAnota1',
+         send_window_start = '00:00', send_window_end = '23:59', send_weekdays = '{0,1,2,3,4,5,6}',
+         onboarding_step = 4, onboarding_completed_at = now()`,
+    );
+    const [business] = await asOwner("select id from businesses");
+    businessId = String(business?.id);
+    await asOwner(
+      `insert into templates (business_id, segment, name, body, is_active)
+       values ($1, 'salao', 'Minha mensagem', 'Oi, {nome_cliente}! Aqui é do {nome_negocio}. Avalie: {link_avaliacao}', true)`,
+      [businessId],
+    );
+  });
+
+  afterAll(async () => {
+    globalThis.fetch = realFetch;
+    await pool?.end();
+  });
+
+  it("signup criou negócio e trial de 7 dias", async () => {
+    const [sub] = await sql<{ status: string; days: number }>(
+      "select status, round(extract(epoch from trial_ends_at - now()) / 86400)::int as days from subscriptions where business_id = $1",
+      [businessId],
+    );
+    expect(sub).toEqual({ status: "trialing", days: 7 });
+  });
+
+  it("token inválido leva a conexão para 'error' com motivo", async () => {
+    await asOwner("select connect_whatsapp($1, $2)", [zapi.instanceId, "TOKEN-ERRADO-999"]);
+    const view = await sync(true);
+    expect(view.status).toBe("error");
+    expect(view.lastError).toMatch(/inválidos/);
+    expect(view.qr ?? null).toBeNull();
+  });
+
+  it("corrigir o token e reconectar volta para 'pending_qr' com QR e registra o webhook", async () => {
+    await asOwner("select connect_whatsapp($1, $2)", [zapi.instanceId, zapi.token]);
+    const view = await sync(true);
+    expect(view.status).toBe("pending_qr");
+    expect(view.lastError).toBeNull();
+    expect(view.qr).toBe("data:image/png;base64,QRFAKE");
+    expect(zapi.webhookUrl).toBe("https://app.anota.test/api/webhooks/zapi?secret=whsec-teste");
+  });
+
+  it("webhook de conexão leva para 'connected'", async () => {
+    zapi.connected = true;
+    const res = await webhook({ type: "ConnectedCallback", instanceId: zapi.instanceId, connected: true, phone: "5521988887777", momment: 1 });
+    expect(res).toEqual({ status: 200, body: { ok: true, matched: true } });
+    expect(await connection()).toMatchObject({ status: "connected", last_error: null, phone_e164: "+5521988887777" });
+  });
+
+  it("cadastra clientes: com consentimento agenda, sem consentimento não envia", async () => {
+    expect(await register("ana maria", "+5521999991234", true)).toEqual({ scheduled: 1, skipped: 0 });
+    expect(await register("Bruno", "+5521999995678", false)).toEqual({ scheduled: 0, skipped: 1 });
+    expect((await message("+5521999995678")).status).toBe("skipped_no_consent");
+  });
+
+  it("cron com segredo errado é recusado", async () => {
+    expect((await runCron("errado")).status).toBe(401);
+  });
+
+  it("cron dispara pela Z-API com template, link curto e rodapé", async () => {
+    const res = await runCron();
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: true, claimed: 1, sent: 1 });
+
+    const ana = await message("+5521999991234");
+    expect(ana.status).toBe("sent");
+    expect(ana.provider_message_id).toBe("WAMSG1");
+    expect(zapi.sent[0]).toEqual({
+      phone: "5521999991234",
+      message: `Oi, Ana! Aqui é do Salão da Ana. Avalie: https://anota.test/r/${ana.token}\n\nPara não receber mais mensagens, responda SAIR.`,
+      messageId: "WAMSG1",
+    });
+    expect((await runCron()).body).toMatchObject({ claimed: 0 }); // nada repetido
+  });
+
+  it("webhook de status marca entregue e lido", async () => {
+    await webhook({ type: "MessageStatusCallback", instanceId: zapi.instanceId, status: "READ", ids: ["WAMSG1"], momment: 2 });
+    const ana = await message("+5521999991234");
+    expect(ana.delivered_at).not.toBeNull();
+    expect(ana.read_at).not.toBeNull();
+  });
+
+  it("clique registra e redireciona para o Google com UTM; pré-visualização do WhatsApp não conta", async () => {
+    const { GET } = await import("@/app/r/[token]/route");
+    const ana = await message("+5521999991234");
+    const click = (ua: string) =>
+      GET(new NextRequest(`https://anota.test/r/${ana.token}`, { headers: { "user-agent": ua, "x-forwarded-for": "200.1.2.3" } }), {
+        params: { token: ana.token },
+      });
+
+    const preview = await click("WhatsApp/2.23.20.0 A");
+    expect(preview.status).toBe(302);
+    expect((await message("+5521999991234")).click_count).toBe(0);
+
+    const human = await click("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)");
+    expect(human.status).toBe(302);
+    const location = new URL(human.headers.get("location") ?? "");
+    expect(location.origin + location.pathname).toBe("https://search.google.com/local/writereview");
+    expect(location.searchParams.get("placeid")).toBe("ChIJtesteAnota1");
+    expect(location.searchParams.get("utm_source")).toBe("whatsapp");
+    const after = await message("+5521999991234");
+    expect(after.click_count).toBe(1);
+    expect(after.first_clicked_at).not.toBeNull();
+
+    const [events] = await sql<{ n: number; hashed: number }>(
+      "select count(*)::int as n, count(*) filter (where ip_hash ~ '^[a-f0-9]{64}$')::int as hashed from click_events",
+    );
+    expect(events).toEqual({ n: 2, hashed: 2 });
+
+    const missing = await GET(new NextRequest("https://anota.test/r/zzzzzzzz"), { params: { token: "zzzzzzzz" } });
+    expect(missing.status).toBe(404);
+  });
+
+  it("cliente responde SAIR: opt-out cancela o pendente e nada é enviado", async () => {
+    await register("Carla", "+5521977776666", true);
+    const payload = {
+      type: "ReceivedCallback",
+      instanceId: zapi.instanceId,
+      messageId: "IN-1",
+      phone: "5521977776666",
+      fromMe: false,
+      isGroup: false,
+      momment: 3,
+      text: { message: "Sair" },
+    };
+    expect((await webhook(payload)).body).toEqual({ ok: true, matched: true });
+    expect((await webhook(payload)).body).toEqual({ duplicate: true }); // idempotente
+    expect((await message("+5521977776666")).status).toBe("skipped_opt_out");
+    const sentBefore = zapi.sent.length;
+    await runCron();
+    expect(zapi.sent.length).toBe(sentBefore);
+  });
+
+  it("webhook com segredo errado é recusado", async () => {
+    expect((await webhook({ type: "ConnectedCallback", instanceId: zapi.instanceId }, "errado")).status).toBe(401);
+  });
+
+  it("limite mensal bloqueia com erro claro", async () => {
+    await sql("update businesses set monthly_send_limit = 1 where id = $1", [businessId]);
+    await register("Dani", "+5521966665555", true);
+    const res = await runCron();
+    expect(res.body).toMatchObject({ skipped: 1, sent: 0 });
+    const dani = await message("+5521966665555");
+    expect(dani.status).toBe("skipped_quota");
+    expect(dani.failed_reason).toBe("Limite de 1 envios do mês atingido. Os envios voltam no dia 1º.");
+    await sql("update businesses set monthly_send_limit = 500 where id = $1", [businessId]);
+  });
+
+  it("token revogado durante o envio: conexão vai para 'error' e a mensagem espera, sem gastar tentativa", async () => {
+    zapi.token = "TOKEN-ROTACIONADO";
+    await register("Edu", "+5521955554444", true);
+    const res = await runCron();
+    expect(res.body).toMatchObject({ held: 1 });
+    const edu = await message("+5521955554444");
+    expect(edu.status).toBe("waiting_connection");
+    expect(await connection()).toMatchObject({ status: "error" });
+    expect((await connection())?.last_error).toMatch(/recusou o ID ou o token/);
+
+    // Com a conexão em erro, a próxima rodada nem chama a Z-API.
+    await sql("update messages set scheduled_for = now() - interval '1 minute' where id = $1", [edu.id]);
+    const sentBefore = zapi.sent.length;
+    expect((await runCron()).body).toMatchObject({ held: 1 });
+    expect(zapi.sent.length).toBe(sentBefore);
+  });
+
+  it("dono salva o token novo e reconecta: a mensagem que esperava sai", async () => {
+    await asOwner("select connect_whatsapp($1, $2)", [zapi.instanceId, zapi.token]);
+    expect((await sync(true)).status).toBe("connected"); // a instância continua conectada na Z-API
+    const edu = await message("+5521955554444");
+    await sql("update messages set scheduled_for = now() - interval '1 minute' where id = $1", [edu.id]);
+    expect((await runCron()).body).toMatchObject({ sent: 1 });
+    expect((await message("+5521955554444")).status).toBe("sent");
+  });
+
+  it("mesmo cliente em menos de 30 dias não recebe de novo", async () => {
+    await register("Ana Maria", "+5521999991234", true);
+    expect((await runCron()).body).toMatchObject({ skipped: 1, sent: 0 });
+    expect((await message("+5521999991234")).status).toBe("skipped_duplicate");
+  });
+
+  it("disparo manual de quem falhou respeita as mesmas regras", async () => {
+    const { createAdminClient } = await import("@/lib/supabase/admin");
+    const { processClaimedMessage } = await import("@/lib/sending/worker");
+    const dani = await message("+5521966665555");
+    const admin = createAdminClient();
+    const { data } = await admin.rpc("claim_message", { p_message_id: dani.id, p_business_id: businessId });
+    const claimed = data?.[0];
+    expect(claimed?.status).toBe("sending");
+    const outcome = await processClaimedMessage(admin, claimed!, { manual: true });
+    expect(outcome.result).toBe("sent");
+    expect((await message("+5521966665555")).status).toBe("sent");
+  });
+});

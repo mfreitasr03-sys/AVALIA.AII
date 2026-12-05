@@ -96,3 +96,6 @@ src/
 - Tipos do banco em `apps/web/src/types/database.ts` são escritos à mão; ao criar o projeto Supabase, gere com `supabase gen types`
 - `businesses` não aceita INSERT do usuário: o negócio nasce no trigger de signup. O app só faz UPDATE nas colunas liberadas
 - `NEXT_PUBLIC_*` são embutidas no build: defina-as no ambiente antes do `pnpm build` (Vercel faz isso)
+- `messages`, `whatsapp_connections`, cliques e opt-outs são escritos só pelo servidor (`lib/supabase/admin.ts`, service role), sempre filtrando pelo `business_id` da sessão ou do webhook validado
+- Envio: `lib/sending/decide.ts` (regras puras, ordem da spec §5) + `lib/sending/worker.ts` (I/O). Toda regra nova entra no `decide` com teste
+- Teste de ponta a ponta sem Docker: `pnpm --filter web test:integration` (Postgres 16 local + migrações + Z-API simulada; a API REST é imitada por `src/test/fake-postgrest.ts`, que cobre só o subconjunto usado pelo servidor)

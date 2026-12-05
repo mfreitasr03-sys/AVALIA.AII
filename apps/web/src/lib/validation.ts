@@ -117,6 +117,31 @@ export const templateStepSchema = z.object({
     }),
 });
 
+const timeField = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use o formato HH:MM.");
+
+export const messageSettingsSchema = z
+  .object({
+    body: templateStepSchema.shape.body,
+    delayHours: z.coerce
+      .number({ message: "Informe as horas." })
+      .int("Use horas inteiras.")
+      .min(1, "Mínimo de 1 hora.")
+      .max(48, "Máximo de 48 horas."),
+    windowStart: timeField,
+    windowEnd: timeField,
+  })
+  .refine((v) => v.windowStart < v.windowEnd, {
+    message: "O horário final precisa ser depois do inicial.",
+    path: ["windowEnd"],
+  });
+
+export const appointmentSchema = z.object({
+  name: z.string().trim().min(2, "Informe o nome do cliente.").max(60, "Use até 60 caracteres."),
+  phone: phoneField,
+  servedAt: z.string().min(1, "Informe a data e a hora do atendimento."),
+  consent: z.literal("on").optional(),
+});
+
 export const whatsappStepSchema = z.object({
   instanceId: z
     .string()

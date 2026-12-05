@@ -26,7 +26,8 @@
         "./src/*"
       ]
     },
-    "noUncheckedIndexedAccess": true
+    "noUncheckedIndexedAccess": true,
+    "target": "ES2022"
   },
   "include": [
     "next-env.d.ts",

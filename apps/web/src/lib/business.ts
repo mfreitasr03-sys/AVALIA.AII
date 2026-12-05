@@ -3,6 +3,8 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import type { BusinessRow } from "@/types/database";
 
+import { isOnboardingComplete } from "@/lib/onboarding";
+
 export { homePathFor, isOnboardingComplete } from "@/lib/onboarding";
 
 /**
@@ -21,4 +23,11 @@ export async function requireBusiness(): Promise<{ business: BusinessRow; userId
     throw new Error(`Negócio não encontrado para o usuário ${user.id}: ${error?.message ?? "sem linha"}`);
   }
   return { business, userId: user.id };
+}
+
+/** Telas do produto: exigem onboarding concluído. */
+export async function requireReadyBusiness(): Promise<{ business: BusinessRow; userId: string }> {
+  const result = await requireBusiness();
+  if (!isOnboardingComplete(result.business)) redirect("/onboarding");
+  return result;
 }

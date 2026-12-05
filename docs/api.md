@@ -52,40 +52,27 @@ Em `src/app/(app)/onboarding/actions.ts`. Todas validam com Zod, checam a ordem 
 | PUT | `/api/templates/active` | Salva o template ativo (`body` com `{link_avaliacao}`, ≤ 600 caracteres) |
 | POST | `/api/templates/preview` | Devolve o texto montado com dados fictícios |
 
-## Clientes e atendimentos
+## WhatsApp (implementado)
 
-| Método | Rota | O que faz | Regras |
-| --- | --- | --- | --- |
-| GET | `/api/clientes?busca=&status=&pagina=` | Lista atendimentos com status do envio | |
-| POST | `/api/atendimentos` | Cria cliente (ou reaproveita) + atendimento + mensagem agendada | RN-08, RN-09, RN-17 |
-| POST | `/api/atendimentos/import/preview` | Recebe o CSV e devolve linhas válidas, erros e duplicadas | RN-06, RN-07 |
-| POST | `/api/atendimentos/import/:id/confirm` | Confirma a importação com a declaração de consentimento | RN-17 |
-| POST | `/api/messages/:id/cancel` | Cancela envio `scheduled` | |
-| POST | `/api/messages/:id/retry` | Reagenda envio `failed` | RN-13 |
-| POST | `/api/messages/:id/reviewed` | Marca ou desmarca "avaliou" | RN-15 |
-| DELETE | `/api/clientes/:id` | Exclui os dados do titular (cliente, atendimentos, mensagens) | RN-12 |
+| Método | Rota | O que faz |
+| --- | --- | --- |
+| POST | `/api/whatsapp/connect` | "Conectar"/"Reconectar": consulta a Z-API, avança o estado (`error` se o token for recusado) e devolve `{ status, lastError, phone, qr }` com o QR em data URI quando não conectado. Registra os webhooks na primeira vez |
+| GET | `/api/whatsapp/status` | Consulta o status na Z-API (polling de 3 s com o QR na tela) |
 
-Exemplo — `POST /api/atendimentos`:
+Credenciais: Server Action `saveWhatsappCredentials` em `src/app/(app)/configuracoes/actions.ts` (RPC `connect_whatsapp`).
 
-```json
-{
-  "name": "Ana Souza",
-  "phone": "(21) 99999-1234",
-  "servedAt": "2026-12-05T14:30:00-03:00",
-  "consent": true
-}
-```
+## Clientes e atendimentos (implementado como Server Actions)
 
-Resposta `201`:
+Em `src/app/(app)/clientes/actions.ts`:
 
-```json
-{
-  "appointmentId": "6f1c…",
-  "messageId": "9a2e…",
-  "status": "scheduled",
-  "scheduledFor": "2026-12-05T16:30:00-03:00"
-}
-```
+| Action | O que faz | Regras |
+| --- | --- | --- |
+| `addAppointment` | Cliente (reaproveita pelo telefone) + atendimento + mensagem agendada | RN-08, RN-17 |
+| `previewCsv` | Lê o CSV e devolve válidas, erros por linha, duplicadas e atrasadas | RN-06, RN-07 |
+| `importCsv` | Importa com a declaração única de consentimento | RN-17 |
+| `sendNow` | "Disparar agora" | spec §5 |
+| `cancelMessage` | Cancela envio pendente | |
+| `deleteCustomer` | Exclui os dados do titular (cliente, atendimentos, mensagens, cliques) | LGPD |
 
 ## Painel
 
@@ -102,6 +89,8 @@ Resposta `201`:
 
 ## Rotas públicas
 
+`/r/[token]` está implementada (route handler). `/sair/[token]` ainda não: o descadastro hoje é pela resposta SAIR.
+
 | Método | Rota | O que faz | Regras |
 | --- | --- | --- | --- |
 | GET | `/r/[token]` | Registra clique e redireciona (302) para o `review_url` | RN-10 |
@@ -114,12 +103,14 @@ Todo webhook: valida a assinatura/segredo, grava em `webhook_events` (`provider`
 
 | Rota | Origem | Eventos | Efeito |
 | --- | --- | --- | --- |
-| `/api/webhooks/zapi` | Z-API | conexão / desconexão | Atualiza `whatsapp_connections.status`; alerta (RN-14) |
+| `/api/webhooks/zapi?secret=` | Z-API (implementado) | conexão / desconexão | Atualiza `whatsapp_connections.status`; alerta (RN-14) |
 | | | status da mensagem | Preenche `delivered_at`, `read_at` |
 | | | mensagem recebida | Detecta SAIR / PARAR / STOP e cria `opt_outs` (RN-12) |
 | `/api/webhooks/stripe` | Stripe | `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.updated`, `customer.subscription.deleted` | Atualiza `subscriptions` (RN-16) |
 
 ## Jobs (pg_cron → route handler protegido por `CRON_SECRET`)
+
+Implementado: `GET|POST /api/jobs/send` com `Authorization: Bearer <CRON_SECRET>`, a cada 1 minuto. Resposta: `{ ok, claimed, sent, skipped, held, rescheduled, retry, failed, ms }`. Agendamento: `supabase/cron/schedule-send.sql` (pg_cron + pg_net). Na Vercel, o Cron por minuto exige plano Pro.
 
 | Job | Frequência | Rota | O que faz |
 | --- | --- | --- | --- |

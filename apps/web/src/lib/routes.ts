@@ -1,4 +1,4 @@
-export const PROTECTED_PREFIXES = ["/dashboard", "/onboarding"] as const;
+export const PROTECTED_PREFIXES = ["/dashboard", "/onboarding", "/clientes", "/configuracoes"] as const;
 export const AUTH_PAGES = ["/login", "/cadastro"] as const;
 
 function matches(pathname: string, prefix: string): boolean {

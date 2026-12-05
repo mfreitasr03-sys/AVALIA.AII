@@ -1,0 +1,245 @@
+import "server-only";
+import { SEND_RULES } from "@anota/shared";
+import { getServerConfig } from "@/lib/env";
+import { businessWindow } from "@/lib/appointments";
+import type { AdminClient } from "@/lib/supabase/admin";
+import { applyConnectionEvent, getConnection, zapiClientFor } from "@/lib/whatsapp/service";
+import { ZapiError } from "@/lib/whatsapp/zapi";
+import type { Database, MessageRow } from "@/types/database";
+import { afterSendFailure, decideMessage, type Decision } from "./decide";
+import { buildShortLink, renderMessage, toZapiPhone } from "./render";
+import { startOfLocalDay } from "./schedule";
+
+type MessageUpdate = Database["public"]["Tables"]["messages"]["Update"];
+
+/** Mensagem segurada (sem WhatsApp ou sem assinatura) volta a ser avaliada daqui a 15 min. */
+const HOLD_RECHECK_MS = 15 * 60_000;
+const DAY_MS = 86_400_000;
+
+export type ProcessOutcome = { messageId: string; result: "sent" | "skipped" | "held" | "rescheduled" | "retry" | "failed"; detail: string };
+
+/**
+ * Processa uma mensagem já reservada (status 'sending').
+ * Toda saída grava um status final ou devolve a mensagem para a fila; nunca fica em 'sending'.
+ */
+export async function processClaimedMessage(
+  admin: AdminClient,
+  message: MessageRow,
+  options: { manual?: boolean; now?: Date } = {},
+): Promise<ProcessOutcome> {
+  const now = options.now ?? new Date();
+  try {
+    return await process(admin, message, now, options.manual === true);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.error("[worker.process]", message.id, detail);
+    // Erro nosso (banco, código): devolve para a fila em 5 min, sem gastar tentativa.
+    await update(admin, message.id, {
+      status: "scheduled",
+      scheduled_for: new Date(now.getTime() + 5 * 60_000).toISOString(),
+      failed_reason: "Erro interno ao processar; nova tentativa em 5 minutos.",
+    });
+    return { messageId: message.id, result: "retry", detail };
+  }
+}
+
+async function process(admin: AdminClient, message: MessageRow, now: Date, manual: boolean): Promise<ProcessOutcome> {
+  const businessId = message.business_id;
+
+  const [business, appointment, customer, subscription, connection, template] = await Promise.all([
+    one(admin.from("businesses").select("*").eq("id", businessId).single()),
+    one(admin.from("appointments").select("served_at").eq("id", message.appointment_id).single()),
+    one(admin.from("customers").select("name, phone_e164, consent_at").eq("id", message.customer_id).single()),
+    admin.from("subscriptions").select("status").eq("business_id", businessId).maybeSingle().then((r) => r.data),
+    getConnection(admin, businessId),
+    loadTemplate(admin, businessId, message.template_id),
+  ]);
+
+  const window = businessWindow(business);
+  const [optOut, recent, sentThisMonth, sentToday] = await Promise.all([
+    admin
+      .from("opt_outs")
+      .select("id")
+      .eq("business_id", businessId)
+      .eq("phone_e164", customer.phone_e164)
+      .maybeSingle()
+      .then((r) => r.data),
+    admin
+      .from("messages")
+      .select("id")
+      .eq("customer_id", message.customer_id)
+      .eq("status", "sent")
+      .neq("id", message.id)
+      .gte("sent_at", new Date(now.getTime() - SEND_RULES.duplicateWindowDays * DAY_MS).toISOString())
+      .limit(1)
+      .then((r) => r.data ?? []),
+    admin.rpc("sent_this_month", { p_business_id: businessId }).then((r) => {
+      if (r.error) throw new Error(`sent_this_month: ${r.error.message}`);
+      return r.data ?? 0;
+    }),
+    admin
+      .from("messages")
+      .select("id", { count: "exact", head: true })
+      .eq("business_id", businessId)
+      .eq("status", "sent")
+      .eq("is_test", false)
+      .gte("sent_at", startOfLocalDay(now, business.timezone).toISOString())
+      .then((r) => r.count ?? 0),
+  ]);
+
+  const decision: Decision = decideMessage({
+    now,
+    dueAt: new Date(new Date(appointment.served_at).getTime() + business.delay_minutes * 60_000),
+    hasConsent: customer.consent_at !== null,
+    optedOut: optOut !== null,
+    sentRecentlyToSamePhone: recent.length > 0,
+    subscriptionStatus: subscription?.status ?? null,
+    sentThisMonth,
+    monthlyLimit: business.monthly_send_limit,
+    sentToday,
+    connectionStatus: connection?.status ?? null,
+    hasReviewUrl: Boolean(business.review_url),
+    hasTemplate: template !== null,
+    window,
+    manual,
+  });
+
+  switch (decision.kind) {
+    case "skip":
+      await update(admin, message.id, { status: decision.status, failed_reason: decision.reason });
+      return { messageId: message.id, result: "skipped", detail: decision.reason };
+    case "hold":
+      await update(admin, message.id, {
+        status: decision.status,
+        failed_reason: decision.reason,
+        scheduled_for: new Date(now.getTime() + HOLD_RECHECK_MS).toISOString(),
+      });
+      return { messageId: message.id, result: "held", detail: decision.reason };
+    case "reschedule":
+      await update(admin, message.id, {
+        status: "scheduled",
+        scheduled_for: decision.at.toISOString(),
+        failed_reason: decision.reason,
+      });
+      return { messageId: message.id, result: "rescheduled", detail: decision.reason };
+    case "fail":
+      await update(admin, message.id, { status: "failed", failed_reason: decision.reason });
+      return { messageId: message.id, result: "failed", detail: decision.reason };
+    case "send":
+      break;
+  }
+
+  const client = await zapiClientFor(admin, businessId);
+  if (!client || !template || !connection) {
+    await update(admin, message.id, {
+      status: "waiting_connection",
+      failed_reason: "WhatsApp do negócio não está conectado.",
+      scheduled_for: new Date(now.getTime() + HOLD_RECHECK_MS).toISOString(),
+    });
+    return { messageId: message.id, result: "held", detail: "sem credenciais" };
+  }
+
+  const text = renderMessage(template.body, {
+    customerName: customer.name,
+    businessName: business.name,
+    link: buildShortLink(getServerConfig().shortLinkBase, message.token),
+  });
+
+  try {
+    const sent = await client.sendText(toZapiPhone(customer.phone_e164), text);
+    await update(admin, message.id, {
+      status: "sent",
+      sent_at: new Date().toISOString(),
+      provider_message_id: sent.messageId,
+      attempts: message.attempts + 1,
+      template_id: template.id,
+      failed_reason: null,
+    });
+    return { messageId: message.id, result: "sent", detail: sent.messageId };
+  } catch (error) {
+    const zapiError =
+      error instanceof ZapiError ? error : new ZapiError(error instanceof Error ? error.message : String(error), "transient", null);
+    const outcome = afterSendFailure(now, message.attempts, { kind: zapiError.kind, message: zapiError.message });
+
+    if (zapiError.kind === "auth") {
+      await applyConnectionEvent(admin, connection, {
+        type: "auth_failed",
+        error: "A Z-API recusou o ID ou o token. Confira as credenciais em Configurações.",
+      });
+    } else if (zapiError.kind === "not_connected") {
+      await applyConnectionEvent(admin, connection, { type: "disconnected", error: "WhatsApp desconectado durante o envio." });
+    }
+
+    if (outcome.kind === "retry") {
+      await update(admin, message.id, {
+        status: "scheduled",
+        scheduled_for: outcome.at.toISOString(),
+        attempts: outcome.attempts,
+        failed_reason: outcome.reason,
+      });
+      return { messageId: message.id, result: "retry", detail: outcome.reason };
+    }
+    if (outcome.kind === "hold") {
+      await update(admin, message.id, {
+        status: "waiting_connection",
+        attempts: outcome.attempts,
+        failed_reason: outcome.reason,
+        scheduled_for: new Date(now.getTime() + HOLD_RECHECK_MS).toISOString(),
+      });
+      return { messageId: message.id, result: "held", detail: outcome.reason };
+    }
+    await update(admin, message.id, { status: "failed", attempts: outcome.attempts, failed_reason: outcome.reason });
+    return { messageId: message.id, result: "failed", detail: outcome.reason };
+  }
+}
+
+async function loadTemplate(
+  admin: AdminClient,
+  businessId: string,
+  templateId: string | null,
+): Promise<{ id: string; body: string } | null> {
+  if (templateId) {
+    const { data } = await admin.from("templates").select("id, body").eq("id", templateId).maybeSingle();
+    if (data) return data;
+  }
+  const { data } = await admin
+    .from("templates")
+    .select("id, body")
+    .eq("business_id", businessId)
+    .eq("is_active", true)
+    .maybeSingle();
+  return data;
+}
+
+async function update(admin: AdminClient, id: string, values: MessageUpdate): Promise<void> {
+  const { error } = await admin.from("messages").update(values).eq("id", id);
+  if (error) throw new Error(`messages.update: ${error.message}`);
+}
+
+async function one<T>(query: PromiseLike<{ data: T; error: { message: string } | null }>): Promise<NonNullable<T>> {
+  const { data, error } = await query;
+  if (error || data === null || data === undefined) throw new Error(error?.message ?? "registro não encontrado");
+  return data;
+}
+
+/** Uma execução do cron: reserva até `limit` mensagens (no máximo 1 por negócio) e processa. */
+export async function runSendQueue(admin: AdminClient, limit = 50, concurrency = 5) {
+  const { data: claimed, error } = await admin.rpc("claim_due_messages", { p_limit: limit });
+  if (error) throw new Error(`claim_due_messages: ${error.message}`);
+  const queue = [...(claimed ?? [])];
+  const outcomes: ProcessOutcome[] = [];
+
+  // Negócios diferentes, números diferentes: dá para processar em paralelo sem ferir o ritmo por número.
+  async function workerLoop() {
+    for (let message = queue.shift(); message; message = queue.shift()) {
+      outcomes.push(await processClaimedMessage(admin, message));
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, workerLoop));
+
+  const summary = outcomes.reduce<Record<ProcessOutcome["result"], number>>(
+    (acc, o) => ({ ...acc, [o.result]: acc[o.result] + 1 }),
+    { sent: 0, skipped: 0, held: 0, rescheduled: 0, retry: 0, failed: 0 },
+  );
+  return { claimed: outcomes.length, ...summary };
+}
