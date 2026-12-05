@@ -149,10 +149,38 @@ select pg_temp.begin('B', 'profissional');
 select pg_temp.check('B: canceled com linha em aberto → previous_open', (pg_temp.last('B')).status = 'previous_open');
 reset role;
 
+-- ---------------------------------------------------------------- marcador de criação (C)
+-- C tinha vínculo de outro provedor; libera para usar como negócio limpo
+update subscriptions set billing_provider = 'asaas', provider_customer_id = null where business_id = pg_temp.biz('C');
+set role service_role;
+select pg_temp.begin('C', 'essencial');
+select mark_checkout_creation((pg_temp.row_of('C')).id, pg_temp.tok('C'), 'customer') as res \gset m1_
+select pg_temp.check('marca a criação do cliente', :'m1_res' = 'marked' and (pg_temp.row_of('C')).customer_create_started_at is not null);
+select pg_temp.check('segunda marcação → already_marked (não criar)',
+  mark_checkout_creation((pg_temp.row_of('C')).id, pg_temp.tok('C'), 'customer') = 'already_marked');
+select pg_temp.check('marcação com token errado → lost', mark_checkout_creation((pg_temp.row_of('C')).id, gen_random_uuid(), 'subscription') = 'lost');
+select pg_temp.check('conciliação manual com reserva vigente → locked', clear_checkout_creation((pg_temp.row_of('C')).id, 'customer') = 'locked');
+select pg_temp.check('limpeza com token errado → lost', clear_checkout_creation((pg_temp.row_of('C')).id, 'customer', gen_random_uuid()) = 'lost');
+select clear_checkout_creation((pg_temp.row_of('C')).id, 'customer', pg_temp.tok('C')) as res \gset c1_
+select pg_temp.check('limpeza com token (recusa definitiva) → cleared', :'c1_res' = 'cleared' and (pg_temp.row_of('C')).customer_create_started_at is null);
+select pg_temp.check('limpeza sem marcador → not_marked', clear_checkout_creation((pg_temp.row_of('C')).id, 'customer', pg_temp.tok('C')) = 'not_marked');
+select mark_checkout_creation((pg_temp.row_of('C')).id, pg_temp.tok('C'), 'customer');
+select link_billing_subscription((pg_temp.row_of('C')).id, pg_temp.tok('C'), 'cus_C') as res \gset c2_
+select pg_temp.check('vínculo do cliente limpa o marcador do cliente', :'c2_res' = 'linked' and (pg_temp.row_of('C')).customer_create_started_at is null);
+select pg_temp.check('cliente já vinculado → already_linked', mark_checkout_creation((pg_temp.row_of('C')).id, pg_temp.tok('C'), 'customer') = 'already_linked');
+select mark_checkout_creation((pg_temp.row_of('C')).id, pg_temp.tok('C'), 'subscription');
+select pg_temp.release('C');
+select clear_checkout_creation((pg_temp.row_of('C')).id, 'subscription') as res \gset c3_
+select pg_temp.check('conciliação manual sem reserva → cleared', :'c3_res' = 'cleared' and (pg_temp.row_of('C')).subscription_create_started_at is null);
+select pg_temp.expect_error('passo inválido', $q$select mark_checkout_creation((pg_temp.row_of('C')).id, gen_random_uuid(), 'pack')$q$, '22023');
+reset role;
+
 -- ---------------------------------------------------------------- permissões
 set role authenticated;
 set request.jwt.claim.sub = '00000000-0000-0000-0000-0000000004a1';
 select pg_temp.expect_error('dono inicia checkout direto', $q$select * from begin_subscription_checkout(pg_temp.biz('A'), 'essencial')$q$, '42501');
+select pg_temp.expect_error('dono marca criação', $q$select mark_checkout_creation(gen_random_uuid(), gen_random_uuid(), 'customer')$q$, '42501');
+select pg_temp.expect_error('dono limpa marcador', $q$select clear_checkout_creation(gen_random_uuid(), 'customer')$q$, '42501');
 select pg_temp.expect_error('dono libera reserva', $q$select release_subscription_checkout(gen_random_uuid(), gen_random_uuid())$q$, '42501');
 select pg_temp.expect_error('dono grava vínculo', $q$select link_billing_subscription(gen_random_uuid(), gen_random_uuid(), 'cus')$q$, '42501');
 select pg_temp.expect_error('dono lê histórico', $q$select * from billing_subscriptions$q$, '42501');

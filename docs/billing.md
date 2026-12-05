@@ -159,10 +159,21 @@ chama `recoverBillingEvents` (`lib/billing/recover-events.ts`): lotes de 25 por 
 - Os vínculos exigem o token da reserva vigente (fencing): uma execução cuja reserva venceu e foi assumida recebe
   `lost` e não grava nada. A reserva é liberada ao fim (`release_subscription_checkout`); se a liberação falhar, ela
   vence pelo prazo. A ação que chama (C4b) precisa ter duração máxima menor que o prazo da reserva.
-- Criação incerta (`uncertain`) nunca é repetida às cegas: procura pela referência antes; sem achar → `retry`. A nova
-  tentativa reaproveita a mesma linha e a mesma referência, então uma assinatura aceita com resposta perdida é
-  encontrada e não duplicada.
-- Resultados: `checkout`, `awaiting_charge`, `in_progress`, `refused` (`already_subscribed`, `plan_mismatch`, `previous_open`,
+- **Criação protegida por marcador persistente.** O Asaas não é idempotente por `externalReference`, a busca por ela
+  não tem garantia documentada de consistência imediata e uma chamada abortada pelo timeout do cliente (15 s por
+  requisição) pode ser concluída depois pelo Asaas. Por isso, antes de cada criação (cliente ou assinatura) o marcador
+  `customer_create_started_at` / `subscription_create_started_at` é gravado com o token (`mark_checkout_creation`):
+  - busca pela referência encontra → usa e vincula (o vínculo limpa o marcador);
+  - busca vazia e marcador já gravado (tentativa anterior sem confirmação, interrompida ou ainda em andamento)
+    → **não cria**: `unconfirmed`;
+  - criação respondida com HTTP 4xx (recusa definitiva) → marcador limpo; nova tentativa pode criar;
+  - timeout, falha de rede, 5xx, resposta ilegível ou erro inesperado → procura de novo; sem achar → `unconfirmed`
+    (marcador mantido).
+- `unconfirmed` é recuperável: novas chamadas só consultam e vinculam quando o recurso aparecer na busca. Se nunca
+  aparecer (a criação de fato não ocorreu), a liberação é **manual**: conferir no painel do Asaas que não existe
+  cliente/assinatura com a referência e executar `select clear_checkout_creation('<id da linha>', 'customer' | 'subscription');`
+  (só funciona sem reserva vigente).
+- Resultados: `checkout`, `awaiting_charge`, `in_progress`, `unconfirmed` (com o passo), `refused` (`already_subscribed`, `plan_mismatch`, `previous_open`,
   `provider_conflict`, `unknown_business`, `invalid_payer`), `retry` (com o passo) e `conflict`.
 - `method` é obrigatório e sem padrão: a forma de pagamento depende da validação da recorrência automática no Asaas.
 - Multa e juros: o contrato não envia esses campos (decisão: sem multa e juros); confirmar no sandbox que a conta não

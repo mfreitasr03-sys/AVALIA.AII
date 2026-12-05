@@ -17,6 +17,8 @@ function fakeAdmin(rpc: Partial<Record<string, Rpc>> = {}) {
       if (name === "begin_subscription_checkout") return { data: [BEGIN_OK], error: null };
       if (name === "link_billing_subscription") return { data: "linked", error: null };
       if (name === "release_subscription_checkout") return { data: true, error: null };
+      if (name === "mark_checkout_creation") return { data: "marked", error: null };
+      if (name === "clear_checkout_creation") return { data: "cleared", error: null };
       throw new Error(`rpc inesperada ${name}`);
     },
   };
@@ -60,9 +62,11 @@ describe("startSubscription (C4a)", () => {
     expect(provider.createSubscription).toHaveBeenCalledWith(
       expect.objectContaining({ customerId: "cus_1", amountCents: 2990, method: "pix", nextDueDate: "2026-12-12", externalReference: "row-1" }),
     );
-    expect(calls.map((c) => [c.name, c.args.p_subscription_id ?? null])).toEqual([
+    expect(calls.map((c) => [c.name, c.args.p_step ?? c.args.p_subscription_id ?? null])).toEqual([
       ["begin_subscription_checkout", null],
+      ["mark_checkout_creation", "customer"], // marcador gravado ANTES de criar
       ["link_billing_subscription", null],
+      ["mark_checkout_creation", "subscription"],
       ["link_billing_subscription", "sub_1"],
       ["release_subscription_checkout", null],
     ]);
@@ -95,9 +99,11 @@ describe("startSubscription (C4a)", () => {
     expect(await run(dup)).toMatchObject({ status: "conflict", step: "customer" });
   });
 
-  it("criação incerta nunca é repetida na mesma chamada", async () => {
+  it("criação incerta nunca é repetida na mesma chamada: unconfirmed, marcador mantido", async () => {
     const provider = fakeProvider({ createSubscription: vi.fn(async () => { throw new BillingError("x", "uncertain"); }) });
-    expect(await run(provider)).toMatchObject({ status: "retry", step: "subscription" });
+    const { admin, calls } = fakeAdmin();
+    expect(await run(provider, admin)).toMatchObject({ status: "unconfirmed", step: "subscription" });
+    expect(calls.some((c) => c.name === "clear_checkout_creation")).toBe(false);
     expect(provider.createSubscription).toHaveBeenCalledTimes(1);
     expect(provider.findSubscriptionByExternalReference).toHaveBeenCalledTimes(2); // antes e depois da tentativa
   });
@@ -138,7 +144,44 @@ describe("startSubscription (C4a)", () => {
   it("reserva liberada mesmo em falha; erro ao liberar não muda o resultado", async () => {
     const { admin, calls } = fakeAdmin({ release_subscription_checkout: () => ({ data: null, error: { code: "08006" } }) });
     const provider = fakeProvider({ createSubscription: vi.fn(async () => { throw new BillingError("x", "uncertain"); }) });
-    expect(await run(provider, admin)).toMatchObject({ status: "retry", step: "subscription" });
+    expect(await run(provider, admin)).toMatchObject({ status: "unconfirmed", step: "subscription" });
     expect(calls.at(-1)!.name).toBe("release_subscription_checkout");
+  });
+
+  it("criação anterior não confirmada (already_marked) e busca vazia: NÃO cria", async () => {
+    const { admin } = fakeAdmin({ mark_checkout_creation: () => ({ data: "already_marked", error: null }) });
+    const provider = fakeProvider();
+    expect(await run(provider, admin)).toMatchObject({ status: "unconfirmed", step: "customer" });
+    expect(provider.createCustomer).not.toHaveBeenCalled();
+  });
+
+  it("criação anterior não confirmada mas encontrada pela busca: usa (sem marcar nem criar)", async () => {
+    const { admin, calls } = fakeAdmin({ mark_checkout_creation: () => ({ data: "already_marked", error: null }) });
+    const provider = fakeProvider({
+      findCustomerByExternalReference: vi.fn(async () => ({ id: "cus_1", externalReference: "biz", deleted: false })),
+      findSubscriptionByExternalReference: vi.fn(async () => sub()),
+    });
+    expect((await run(provider, admin)).status).toBe("checkout");
+    expect(calls.some((c) => c.name === "mark_checkout_creation")).toBe(false);
+    expect(provider.createCustomer).not.toHaveBeenCalled();
+    expect(provider.createSubscription).not.toHaveBeenCalled();
+  });
+
+  it("recusa definitiva (4xx) na criação limpa o marcador; erro inesperado mantém (unconfirmed)", async () => {
+    const refused = fakeAdmin();
+    await run(fakeProvider({ createSubscription: vi.fn(async () => { throw new BillingError("x", "rejected", 400); }) }), refused.admin);
+    expect(refused.calls.find((c) => c.name === "clear_checkout_creation")?.args).toMatchObject({ p_step: "subscription", p_token: "tok-1" });
+    const weird = fakeAdmin();
+    expect(await run(fakeProvider({ createSubscription: vi.fn(async () => { throw new TypeError("boom"); }) }), weird.admin)).toMatchObject({
+      status: "unconfirmed",
+    });
+    expect(weird.calls.some((c) => c.name === "clear_checkout_creation")).toBe(false);
+  });
+
+  it("falha ao gravar o marcador: não chama a criação (retry)", async () => {
+    const { admin } = fakeAdmin({ mark_checkout_creation: () => ({ data: null, error: { code: "08006" } }) });
+    const provider = fakeProvider();
+    expect(await run(provider, admin)).toMatchObject({ status: "retry", step: "customer" });
+    expect(provider.createCustomer).not.toHaveBeenCalled();
   });
 });

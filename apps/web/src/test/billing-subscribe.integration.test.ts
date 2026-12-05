@@ -40,7 +40,16 @@ const asaas = {
   /** Primeira cobrança ainda não gerada / listagem indisponível. */
   chargesDelayed: false,
   listUnavailable: 0,
+  /** Busca sem consistência imediata: recursos criados ficam ocultos nas próximas N buscas. */
+  searchLag: 0,
+  hidden: new Map<string, number>(),
 };
+function visible(id: string) {
+  const left = asaas.hidden.get(id) ?? 0;
+  if (left <= 0) return true;
+  asaas.hidden.set(id, left - 1);
+  return false;
+}
 const supabaseFaults = { failLink: 0 };
 
 function asaasHandler(url: URL, init?: RequestInit): Response {
@@ -58,6 +67,7 @@ function asaasHandler(url: URL, init?: RequestInit): Response {
     if (path === "/customers") {
       const c = { id: `cus_${++asaas.seq}`, externalReference: String(body.externalReference), cpfCnpj: String(body.cpfCnpj) };
       asaas.customers.push(c);
+      if (asaas.searchLag > 0) asaas.hidden.set(c.id, asaas.searchLag);
       created = { object: "customer", id: c.id, externalReference: c.externalReference, deleted: false };
     } else if (path === "/subscriptions") {
       const s = {
@@ -69,6 +79,7 @@ function asaasHandler(url: URL, init?: RequestInit): Response {
         externalReference: String(body.externalReference),
       };
       asaas.subscriptions.push(s);
+      if (asaas.searchLag > 0) asaas.hidden.set(s.id, asaas.searchLag);
       asaas.charges.push({ id: `pay_${++asaas.seq}`, customer: s.customer, subscription: s.id, value: s.value, dueDate: s.nextDueDate });
       created = subDto(s);
     } else return new Response("Not found", { status: 404 });
@@ -77,11 +88,11 @@ function asaasHandler(url: URL, init?: RequestInit): Response {
   }
   if (path === "/customers") {
     const ref = url.searchParams.get("externalReference");
-    return list(asaas.customers.filter((c) => c.externalReference === ref).map((c) => ({ id: c.id, externalReference: c.externalReference, deleted: false })));
+    return list(asaas.customers.filter((c) => c.externalReference === ref && visible(c.id)).map((c) => ({ id: c.id, externalReference: c.externalReference, deleted: false })));
   }
   if (path === "/subscriptions") {
     const ref = url.searchParams.get("externalReference");
-    return list(asaas.subscriptions.filter((s) => s.externalReference === ref).map(subDto));
+    return list(asaas.subscriptions.filter((s) => s.externalReference === ref && visible(s.id)).map(subDto));
   }
   const m = path.match(/^\/subscriptions\/([^/]+)\/payments$/);
   if (m) {
@@ -135,6 +146,7 @@ async function state(businessId: string) {
   );
   return { sub: s!, rows };
 }
+const countPosts = (path: string) => asaas.posts.filter((p) => p === path).length;
 const spToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
 
 const describeIfDb = DATABASE_URL ? describe : describe.skip;
@@ -163,6 +175,8 @@ describeIfDb("início da assinatura (C4a)", () => {
 
   beforeEach(() => {
     asaas.fault.clear();
+    asaas.searchLag = 0;
+    asaas.hidden.clear();
     asaas.chargesDelayed = false;
     asaas.listUnavailable = 0;
     supabaseFaults.failLink = 0;
@@ -297,14 +311,16 @@ describeIfDb("início da assinatura (C4a)", () => {
     expect(asaas.customers.filter((c) => c.externalReference === biz)).toHaveLength(1);
   });
 
-  it("interrupção: criação do cliente sem confirmação e não encontrada → retry; nova tentativa cria uma vez", async () => {
+  it("cliente: falha de rede sem prova de que não criou → unconfirmed; novas tentativas só consultam; conciliação manual libera", async () => {
     const biz = await newBusiness();
-    asaas.fault.set("/customers", "fail");
-    const first = await subscribe(biz);
-    expect(first).toMatchObject({ status: "retry", step: "customer" });
+    asaas.fault.set("/customers", "fail"); // o Asaas não recebeu, mas o fluxo não tem como provar
+    expect(await subscribe(biz)).toMatchObject({ status: "unconfirmed", step: "customer" });
     const rowId = (await state(biz)).rows[0]!.id;
-    const second = await subscribe(biz);
-    expect(second.status).toBe("checkout");
+    const posts = countPosts("/customers");
+    expect(await subscribe(biz)).toMatchObject({ status: "unconfirmed", step: "customer" });
+    expect(countPosts("/customers")).toBe(posts); // nenhuma segunda criação
+    expect(await sql("select clear_checkout_creation($1, 'customer') as r", [rowId])).toEqual([{ r: "cleared" }]); // após conferir no Asaas
+    expect((await subscribe(biz)).status).toBe("checkout");
     expect(asaas.customers.filter((c) => c.externalReference === biz)).toHaveLength(1);
     expect((await state(biz)).rows.map((r) => r.id)).toEqual([rowId]); // mesma linha pending reaproveitada
   });
@@ -319,18 +335,41 @@ describeIfDb("início da assinatura (C4a)", () => {
     expect((await state(biz)).sub.provider_subscription_id).toBe(asaas.subscriptions.find((s) => s.externalReference === res.subscriptionRowId)!.id);
   });
 
-  it("interrupção: criação da assinatura sem confirmação e não encontrada → retry; mesma referência na nova tentativa", async () => {
+  it("assinatura: falha sem prova de que não criou → unconfirmed, sem segunda criação; conciliação manual libera; mesma referência", async () => {
     const biz = await newBusiness();
     asaas.fault.set("/subscriptions", "fail");
-    const first = await subscribe(biz);
-    expect(first).toMatchObject({ status: "retry", step: "subscription" });
+    expect(await subscribe(biz)).toMatchObject({ status: "unconfirmed", step: "subscription" });
     const { rows, sub } = await state(biz);
-    expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ status: "pending", provider_subscription_id: null });
     expect(sub.provider_customer_id).not.toBeNull(); // cliente já vinculado antes da assinatura
-    const second = await subscribe(biz);
-    expect(second).toMatchObject({ status: "checkout", subscriptionRowId: rows[0]!.id });
+    const posts = countPosts("/subscriptions");
+    expect(await subscribe(biz)).toMatchObject({ status: "unconfirmed", step: "subscription" });
+    expect(countPosts("/subscriptions")).toBe(posts);
+    expect(await sql("select clear_checkout_creation($1, 'subscription') as r", [rows[0]!.id])).toEqual([{ r: "cleared" }]);
+    expect(await subscribe(biz)).toMatchObject({ status: "checkout", subscriptionRowId: rows[0]!.id });
     expect(asaas.subscriptions.filter((s) => s.externalReference === rows[0]!.id)).toHaveLength(1);
+  });
+
+  it("recusa definitiva do Asaas (HTTP 4xx) na criação: marcador limpo, nova tentativa pode criar", async () => {
+    const biz = await newBusiness();
+    const orig = globalThis.fetch;
+    let refused = false;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (!refused && url.origin === ASAAS_ORIGIN && url.pathname === "/v3/subscriptions" && init?.method === "POST") {
+        refused = true;
+        return Response.json({ errors: [{ code: "invalid_value" }] }, { status: 400 });
+      }
+      return orig(input, init);
+    }) as typeof fetch;
+    try {
+      expect(await subscribe(biz)).toMatchObject({ status: "conflict", step: "subscription" });
+    } finally {
+      globalThis.fetch = orig;
+    }
+    const [row] = await sql<{ m: Date | null }>("select subscription_create_started_at as m from billing_subscriptions where business_id = $1", [biz]);
+    expect(row!.m).toBeNull();
+    expect((await subscribe(biz)).status).toBe("checkout");
   });
 
   it("interrupção: vínculo do cliente ou da assinatura não gravado → nova tentativa reaproveita e vincula", async () => {
@@ -390,6 +429,75 @@ describeIfDb("início da assinatura (C4a)", () => {
     expect(invalid).toEqual({ status: "refused", reason: "invalid_payer" });
     await sql("update subscriptions set status = 'active', plan = 'essencial' where business_id = $1", [biz]);
     expect(await subscribe(biz)).toMatchObject({ status: "refused", reason: "already_subscribed" });
+  });
+
+  it("criação externa ainda em andamento quando o lease vence: B não cria; A conclui sem gravar (lost); C recupera sem duplicar", async () => {
+    const biz = await newBusiness();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const orig = globalThis.fetch;
+    let held = false;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (!held && url.origin === ASAAS_ORIGIN && url.pathname === "/v3/subscriptions" && init?.method === "POST") {
+        held = true;
+        await gate; // A: requisição de criação ainda em trânsito (o Asaas ainda não processou)
+      }
+      return orig(input, init);
+    }) as typeof fetch;
+    try {
+      const a = subscribe(biz);
+      while (!held) await new Promise((r) => setTimeout(r, 5));
+      await sql("update billing_subscriptions set checkout_locked_until = now() - interval '1 second' where business_id = $1 and status <> 'ended'", [biz]);
+      const posts = countPosts("/subscriptions");
+      expect(await subscribe(biz)).toMatchObject({ status: "unconfirmed", step: "subscription" }); // B: busca vazia + marcador → não cria
+      expect(countPosts("/subscriptions")).toBe(posts);
+      release(); // o Asaas processa a criação de A
+      expect(await a).toMatchObject({ status: "retry", step: "link_subscription" }); // A perdeu a reserva: não grava
+    } finally {
+      globalThis.fetch = orig;
+    }
+    expect((await state(biz)).sub.provider_subscription_id).toBeNull();
+    expect(await subscribe(biz)).toMatchObject({ status: "checkout" }); // C: encontra pela referência e vincula
+    const { rows, sub } = await state(biz);
+    expect(asaas.subscriptions.filter((s) => s.externalReference === rows[0]!.id)).toHaveLength(1);
+    expect(sub.provider_subscription_id).toBe(asaas.subscriptions.find((s) => s.externalReference === rows[0]!.id)!.id);
+  });
+
+  it("resposta perdida após aceitar + busca temporariamente vazia (assinatura): unconfirmed sem nova criação até aparecer; depois vincula", async () => {
+    const biz = await newBusiness();
+    asaas.fault.set("/subscriptions", "lose");
+    asaas.searchLag = 2; // a assinatura criada some das 2 próximas buscas
+    expect(await subscribe(biz)).toMatchObject({ status: "unconfirmed", step: "subscription" }); // busca pós-incerteza vazia
+    const posts = countPosts("/subscriptions");
+    expect(await subscribe(biz)).toMatchObject({ status: "unconfirmed", step: "subscription" }); // ainda vazia: só consulta
+    expect(countPosts("/subscriptions")).toBe(posts);
+    expect((await subscribe(biz)).status).toBe("checkout"); // apareceu na busca: vincula
+    const { rows } = await state(biz);
+    expect(asaas.subscriptions.filter((s) => s.externalReference === rows[0]!.id)).toHaveLength(1);
+    const [m] = await sql<{ m: Date | null }>("select subscription_create_started_at as m from billing_subscriptions where id = $1", [rows[0]!.id]);
+    expect(m!.m).toBeNull(); // marcador limpo pelo vínculo
+  });
+
+  it("resposta perdida após aceitar + busca temporariamente vazia (cliente): sem segundo cliente; recupera depois", async () => {
+    const biz = await newBusiness();
+    asaas.fault.set("/customers", "lose");
+    asaas.searchLag = 2;
+    expect(await subscribe(biz)).toMatchObject({ status: "unconfirmed", step: "customer" });
+    expect(await subscribe(biz)).toMatchObject({ status: "unconfirmed", step: "customer" });
+    expect(asaas.customers.filter((c) => c.externalReference === biz)).toHaveLength(1);
+    expect((await subscribe(biz)).status).toBe("checkout");
+    expect(asaas.customers.filter((c) => c.externalReference === biz)).toHaveLength(1);
+    expect((await state(biz)).sub.provider_customer_id).toBe(asaas.customers.find((c) => c.externalReference === biz)!.id);
+  });
+
+  it("conciliação manual não é permitida com reserva vigente", async () => {
+    const biz = await newBusiness();
+    asaas.fault.set("/subscriptions", "fail");
+    await subscribe(biz);
+    const rowId = (await state(biz)).rows[0]!.id;
+    await sql("update billing_subscriptions set checkout_token = gen_random_uuid(), checkout_locked_until = now() + interval '1 minute' where id = $1", [rowId]);
+    expect(await sql("select clear_checkout_creation($1, 'subscription') as r", [rowId])).toEqual([{ r: "locked" }]);
   });
 
   it("C3 compatível: webhook antes do vínculo fica pendente; depois do vínculo o job aplica; ativa e concede uma vez; trial não acumula", async () => {

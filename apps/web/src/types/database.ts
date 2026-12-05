@@ -376,6 +376,8 @@ export type Database = {
           updated_at: Timestamp;
           checkout_token: string | null;
           checkout_locked_until: Timestamp | null;
+          customer_create_started_at: Timestamp | null;
+          subscription_create_started_at: Timestamp | null;
         };
         Insert: never; // só pelas funções begin_subscription_checkout / link_billing_subscription
         Update: never;
@@ -466,6 +468,14 @@ export type Database = {
         Returns: "linked" | "conflict" | "not_open" | "lost";
       };
       release_subscription_checkout: { Args: { p_row_id: string; p_token: string }; Returns: boolean };
+      mark_checkout_creation: {
+        Args: { p_row_id: string; p_token: string; p_step: "customer" | "subscription" };
+        Returns: "marked" | "already_marked" | "already_linked" | "lost" | "not_open";
+      };
+      clear_checkout_creation: {
+        Args: { p_row_id: string; p_step: "customer" | "subscription"; p_token?: string | null };
+        Returns: "cleared" | "not_marked" | "lost" | "locked" | "not_open";
+      };
       plan_credits: { Args: { p_plan: string }; Returns: number | null };
       apply_payment_event: {
         Args: {

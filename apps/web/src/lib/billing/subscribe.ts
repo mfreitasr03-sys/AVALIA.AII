@@ -14,15 +14,16 @@ import "server-only";
 //                                       fica pendente na fila e é retomado pelo job da C3d
 //   6. primeira cobrança              → link de pagamento (pode ainda não ter sido gerada)
 //
-// Criação com resultado incerto nunca é repetida às cegas: procura pela referência antes; sem encontrar,
-// devolve retry (a próxima tentativa procura de novo antes de criar). Dados do pagador (nome, CPF/CNPJ,
-// e-mail) só vão ao provedor: não são gravados nem registrados em log.
+// Criação: marcador persistente gravado ANTES da chamada ao provedor (createOnce). Com criação anterior não
+// confirmada, nenhuma execução cria de novo (o provedor não é idempotente por externalReference e a busca não tem
+// consistência imediata garantida); só procura — e devolve unconfirmed enquanto não achar.
+// Dados do pagador (nome, CPF/CNPJ, e-mail) só vão ao provedor: não são gravados nem registrados em log.
 
 import { PLANS, type Plan } from "@anota/shared";
 import { z } from "zod";
 import type { AdminClient } from "@/lib/supabase/admin";
 import type { Database } from "@/types/database";
-import { BillingError, type BillingCustomer, type BillingProvider, type BillingSubscription, type PaymentMethod } from "./types";
+import { BillingError, type BillingProvider, type BillingSubscription, type PaymentMethod } from "./types";
 
 export const payerSchema = z.object({
   name: z.string().trim().min(2).max(255),
@@ -48,6 +49,12 @@ export type StartSubscriptionResult =
   | { status: "in_progress" }
   /** Falha temporária ou resultado incerto sem confirmação: tentar de novo (reaproveita o mesmo checkout). */
   | { status: "retry"; step: SubscribeStep; reason: string }
+  /**
+   * Criação anterior de cliente/assinatura sem confirmação (timeout, rede, 5xx, execução interrompida ou ainda em
+   * andamento): nenhuma nova criação é feita. Tentar de novo só consulta; se o recurso nunca aparecer, conciliação
+   * manual (clear_checkout_creation após conferir no provedor).
+   */
+  | { status: "unconfirmed"; step: "customer" | "subscription"; reason: string }
   /** Inconsistência que exige conciliação manual (nada é sobrescrito). */
   | { status: "conflict"; step: SubscribeStep; reason: string };
 
@@ -57,7 +64,7 @@ type Begin = Database["public"]["Functions"]["begin_subscription_checkout"]["Ret
 
 class StepError extends Error {
   constructor(
-    readonly outcome: "retry" | "conflict",
+    readonly outcome: "retry" | "conflict" | "unconfirmed",
     readonly step: SubscribeStep,
     reason: string,
   ) {
@@ -95,7 +102,7 @@ export async function startSubscription(
     // 2-3. cliente
     let customerId = begin.provider_customer_id;
     if (!customerId) {
-      const customer = await ensureCustomer(billing, input.businessId, payer.data);
+      const customer = await ensureCustomer(admin, lease, billing, input.businessId, payer.data);
       customerId = customer.id;
     }
     await link(admin, lease, customerId, null, "link_customer");
@@ -103,7 +110,7 @@ export async function startSubscription(
     // 4-5. assinatura
     let subscriptionId = begin.provider_subscription_id;
     if (!subscriptionId) {
-      const subscription = await ensureSubscription(billing, rowId, customerId, input, dueDate);
+      const subscription = await ensureSubscription(admin, lease, billing, customerId, input, dueDate);
       subscriptionId = subscription.id;
     }
     await link(admin, lease, customerId, subscriptionId, "link_subscription");
@@ -119,7 +126,10 @@ export async function startSubscription(
     if (!first?.checkoutUrl) return { status: "awaiting_charge", subscriptionRowId: rowId, dueDate };
     return { status: "checkout", subscriptionRowId: rowId, checkoutUrl: first.checkoutUrl, dueDate };
   } catch (e) {
-    if (e instanceof StepError) return { status: e.outcome, step: e.step, reason: e.message };
+    if (e instanceof StepError) {
+      if (e.outcome === "unconfirmed") return { status: "unconfirmed", step: e.step as "customer" | "subscription", reason: e.message };
+      return { status: e.outcome, step: e.step, reason: e.message };
+    }
     throw e;
   } finally {
     // Melhor esforço: se falhar, a reserva vence pelo prazo.
@@ -127,60 +137,88 @@ export async function startSubscription(
   }
 }
 
-async function ensureCustomer(
-  billing: BillingProvider,
-  businessId: string,
-  payer: z.output<typeof payerSchema>,
-): Promise<BillingCustomer> {
-  const existing = await find("customer", () => billing.findCustomerByExternalReference(businessId));
+type Lease = { rowId: string; token: string };
+
+/**
+ * Criação protegida pelo marcador persistente (mark_checkout_creation), comum a cliente e assinatura:
+ *   1. procura pela referência → achou: usa (o vínculo limpa o marcador)
+ *   2. marca a criação com o token → já marcada por tentativa anterior sem confirmação: NÃO cria (unconfirmed)
+ *   3. cria → ok: usa | recusa definitiva (HTTP 4xx): limpa o marcador | qualquer outro resultado (timeout,
+ *      rede, 5xx, resposta ilegível, erro inesperado): procura de novo; sem achar, o marcador fica (unconfirmed)
+ */
+async function createOnce<T>(
+  admin: AdminClient,
+  lease: Lease,
+  step: "customer" | "subscription",
+  search: () => Promise<T | null>,
+  create: () => Promise<T>,
+): Promise<T> {
+  const existing = await find(step, search);
   if (existing) return existing;
+
+  const { data: mark, error } = await admin.rpc("mark_checkout_creation", { p_row_id: lease.rowId, p_token: lease.token, p_step: step });
+  if (error) throw new StepError("retry", step, `mark_checkout_creation: ${error.code ?? "erro"}`); // nada criado
+  if (mark === "lost") throw new StepError("retry", step, "reserva do checkout assumida por outra execução");
+  if (mark === "already_marked") throw new StepError("unconfirmed", step, UNCONFIRMED);
+  if (mark !== "marked") throw new StepError("conflict", step, `mark_checkout_creation: ${String(mark)}`);
+
   try {
-    return await billing.createCustomer({ name: payer.name, document: payer.document, email: payer.email, externalReference: businessId });
+    return await create();
   } catch (e) {
-    if (e instanceof BillingError && e.uncertain) {
-      // Pode ter sido criado: confirmar pela referência antes de qualquer nova criação.
-      const created = await find("customer", () => billing.findCustomerByExternalReference(businessId));
-      if (created) return created;
-      throw new StepError("retry", "customer", "criação do cliente sem confirmação; nova tentativa procura antes de criar");
+    if (e instanceof StepError) throw e;
+    if (e instanceof BillingError && DEFINITE_REFUSAL.has(e.kind)) {
+      // O provedor respondeu recusando: nada foi criado. Libera nova criação numa próxima tentativa.
+      await admin.rpc("clear_checkout_creation", { p_row_id: lease.rowId, p_step: step, p_token: lease.token }).then(() => undefined, () => undefined);
+      throw fromBilling(step, e);
     }
-    throw fromBilling("customer", e);
+    // Resultado incerto (ou erro inesperado): pode ter sido criado ou ainda estar em processamento no provedor.
+    const created = await find(step, search).catch(() => null);
+    if (created) return created;
+    throw new StepError("unconfirmed", step, UNCONFIRMED);
   }
 }
 
+/** Respostas HTTP 4xx do provedor (e configuração ausente): a criação comprovadamente não ocorreu. */
+const DEFINITE_REFUSAL = new Set(["rejected", "auth", "not_found", "rate_limited", "config"]);
+const UNCONFIRMED =
+  "criação anterior sem confirmação no provedor; nova criação bloqueada até o recurso aparecer na busca ou conciliação manual";
+
+function ensureCustomer(admin: AdminClient, lease: Lease, billing: BillingProvider, businessId: string, payer: z.output<typeof payerSchema>) {
+  return createOnce(
+    admin,
+    lease,
+    "customer",
+    () => billing.findCustomerByExternalReference(businessId),
+    () => billing.createCustomer({ name: payer.name, document: payer.document, email: payer.email, externalReference: businessId }),
+  );
+}
+
 async function ensureSubscription(
+  admin: AdminClient,
+  lease: Lease,
   billing: BillingProvider,
-  rowId: string,
   customerId: string,
   input: StartSubscriptionInput,
   dueDate: string,
 ): Promise<BillingSubscription> {
-  const check = (s: BillingSubscription) => {
-    if (s.customerId !== customerId) throw new StepError("conflict", "subscription", "assinatura da referência pertence a outro cliente");
-    if (s.amountCents !== PLANS[input.plan].priceCents) throw new StepError("conflict", "subscription", "assinatura da referência com outro valor");
-    return s;
-  };
-  const existing = await find("subscription", () => billing.findSubscriptionByExternalReference(rowId));
-  if (existing) return check(existing);
-  try {
-    return check(
-      await billing.createSubscription({
+  const subscription = await createOnce(
+    admin,
+    lease,
+    "subscription",
+    () => billing.findSubscriptionByExternalReference(lease.rowId),
+    () =>
+      billing.createSubscription({
         customerId,
         amountCents: PLANS[input.plan].priceCents,
         method: input.method,
         nextDueDate: dueDate,
         description: `Anota.Ai — plano ${PLANS[input.plan].label}`,
-        externalReference: rowId,
+        externalReference: lease.rowId,
       }),
-    );
-  } catch (e) {
-    if (e instanceof StepError) throw e;
-    if (e instanceof BillingError && e.uncertain) {
-      const created = await find("subscription", () => billing.findSubscriptionByExternalReference(rowId));
-      if (created) return check(created);
-      throw new StepError("retry", "subscription", "criação da assinatura sem confirmação; nova tentativa procura antes de criar");
-    }
-    throw fromBilling("subscription", e);
-  }
+  );
+  if (subscription.customerId !== customerId) throw new StepError("conflict", "subscription", "assinatura da referência pertence a outro cliente");
+  if (subscription.amountCents !== PLANS[input.plan].priceCents) throw new StepError("conflict", "subscription", "assinatura da referência com outro valor");
+  return subscription;
 }
 
 async function find<T>(step: "customer" | "subscription", fn: () => Promise<T | null>): Promise<T | null> {

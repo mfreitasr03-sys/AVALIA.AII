@@ -13,6 +13,12 @@
 --    de qualquer evento poder ser processado (evento que chega antes fica pendente: fila C3d). Exige o token
 --    da reserva vigente (fencing): executor cuja reserva foi assumida por outro recebe 'lost'.
 --    release_subscription_checkout libera a reserva ao fim da execução.
+-- 3b. Marcador de criação (mark_checkout_creation): gravado com o token ANTES de cada criação no provedor
+--    (cliente ou assinatura) e limpo só pelo vínculo (criação confirmada) ou por recusa definitiva do provedor.
+--    Enquanto estiver gravado, nenhuma execução cria de novo: só procura pela referência. O provedor não é
+--    idempotente por externalReference, a busca não tem garantia documentada de consistência imediata e uma
+--    chamada abortada por timeout pode ser concluída depois; sem prova de que a criação não ocorreu, o checkout
+--    fica "não confirmado" (recuperável por nova consulta; ou conciliação manual com clear_checkout_creation).
 -- 4. Elegibilidade de crédito por tipo (credit_grant_eligible), usada por reserve_credit e available_credits:
 --      trial              → só enquanto o trial vale e nenhuma franquia paga começou (não acumula)
 --      plan_cycle         → assinatura active, ou past_due dentro da tolerância
@@ -35,6 +41,8 @@ create table billing_subscriptions (
   ended_at timestamptz,
   checkout_token uuid,                 -- reserva de execução do checkout (fencing)
   checkout_locked_until timestamptz,
+  customer_create_started_at timestamptz,      -- criação de cliente iniciada e ainda não confirmada
+  subscription_create_started_at timestamptz,  -- criação de assinatura iniciada e ainda não confirmada
   updated_at timestamptz not null default now(),
   unique (provider, provider_subscription_id),
   check ((status = 'pending') = (provider_subscription_id is null)),
@@ -203,6 +211,9 @@ begin
   update billing_subscriptions
      set provider_customer_id = p_customer_id,
          provider_subscription_id = coalesce(p_subscription_id, provider_subscription_id),
+         customer_create_started_at = null, -- cliente confirmado
+         subscription_create_started_at = case when coalesce(p_subscription_id, provider_subscription_id) is not null
+                                               then null else subscription_create_started_at end,
          status = case when coalesce(p_subscription_id, provider_subscription_id) is not null then 'active' else 'pending' end,
          linked_at = case when p_subscription_id is not null and linked_at is null then now() else linked_at end
    where id = p_row_id;
@@ -215,6 +226,61 @@ begin
          updated_at = now()
    where business_id = r.business_id;
   return 'linked';
+end;
+$$;
+
+-- Marca a criação de cliente/assinatura ANTES da chamada ao provedor (só com o token vigente).
+-- Resultado: marked | already_marked (criação anterior sem confirmação: NÃO criar) | already_linked | lost | not_open
+create function mark_checkout_creation(p_row_id uuid, p_token uuid, p_step text)
+  returns text
+  language plpgsql security definer set search_path = public as $$
+declare
+  r billing_subscriptions;
+begin
+  if p_token is null or p_step is null or p_step not in ('customer', 'subscription') then
+    raise exception 'parâmetros inválidos' using errcode = '22023';
+  end if;
+  select * into r from billing_subscriptions where id = p_row_id for update;
+  if not found or r.status = 'ended' then return 'not_open'; end if;
+  if r.checkout_token is distinct from p_token then return 'lost'; end if;
+  if p_step = 'customer' then
+    if r.provider_customer_id is not null then return 'already_linked'; end if;
+    if r.customer_create_started_at is not null then return 'already_marked'; end if;
+    update billing_subscriptions set customer_create_started_at = now() where id = p_row_id;
+  else
+    if r.provider_subscription_id is not null then return 'already_linked'; end if;
+    if r.subscription_create_started_at is not null then return 'already_marked'; end if;
+    update billing_subscriptions set subscription_create_started_at = now() where id = p_row_id;
+  end if;
+  return 'marked';
+end;
+$$;
+
+-- Limpa o marcador quando a criação comprovadamente NÃO ocorreu:
+--   com token (aplicação): recusa definitiva do provedor (HTTP 4xx) na própria execução;
+--   sem token (conciliação manual, SQL Editor): depois de verificar no provedor que nada foi criado, e só
+--   sem reserva vigente. Resultado: cleared | not_marked | lost | locked | not_open
+create function clear_checkout_creation(p_row_id uuid, p_step text, p_token uuid default null)
+  returns text
+  language plpgsql security definer set search_path = public as $$
+declare
+  r billing_subscriptions;
+begin
+  if p_step is null or p_step not in ('customer', 'subscription') then
+    raise exception 'p_step inválido' using errcode = '22023';
+  end if;
+  select * into r from billing_subscriptions where id = p_row_id for update;
+  if not found or r.status = 'ended' then return 'not_open'; end if;
+  if p_token is not null and r.checkout_token is distinct from p_token then return 'lost'; end if;
+  if p_token is null and r.checkout_locked_until > now() then return 'locked'; end if;
+  if p_step = 'customer' then
+    if r.customer_create_started_at is null then return 'not_marked'; end if;
+    update billing_subscriptions set customer_create_started_at = null where id = p_row_id;
+  else
+    if r.subscription_create_started_at is null then return 'not_marked'; end if;
+    update billing_subscriptions set subscription_create_started_at = null where id = p_row_id;
+  end if;
+  return 'cleared';
 end;
 $$;
 
@@ -233,6 +299,10 @@ $$;
 revoke all on function begin_subscription_checkout(uuid, plan_t, text, int) from public, anon, authenticated;
 revoke all on function link_billing_subscription(uuid, uuid, text, text) from public, anon, authenticated;
 revoke all on function release_subscription_checkout(uuid, uuid) from public, anon, authenticated;
+revoke all on function mark_checkout_creation(uuid, uuid, text) from public, anon, authenticated;
+revoke all on function clear_checkout_creation(uuid, text, uuid) from public, anon, authenticated;
+grant execute on function mark_checkout_creation(uuid, uuid, text) to service_role;
+grant execute on function clear_checkout_creation(uuid, text, uuid) to service_role;
 grant execute on function begin_subscription_checkout(uuid, plan_t, text, int) to service_role;
 grant execute on function link_billing_subscription(uuid, uuid, text, text) to service_role;
 grant execute on function release_subscription_checkout(uuid, uuid) to service_role;
