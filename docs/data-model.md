@@ -1,0 +1,152 @@
+# Anota.Ai — Modelo de dados
+
+> Schema completo: `supabase/migrations/20261205000000_initial_schema.sql`.
+> Ao alterar o banco, crie uma nova migração e atualize este arquivo.
+
+São 12 tabelas no Postgres do Supabase, todas ligadas a `businesses` por `business_id`, o que isola cada cliente com Row Level Security (RLS). No MVP, 1 usuário = 1 negócio (`businesses.owner_id` único); multiusuário fica para a v2.
+
+## Visão geral
+
+| Tabela | Para que serve | Relações |
+| --- | --- | --- |
+| `businesses` | Estabelecimento, Google, preferências de envio, limite mensal | 1:1 com `auth.users` |
+| `whatsapp_connections` | Instância Z-API conectada | 1:1 com `businesses` |
+| `templates` | Texto da mensagem; presets globais com `business_id` nulo | N:1 com `businesses` |
+| `customers` | Cliente final: nome, telefone, consentimento | N:1 com `businesses`; único por telefone no negócio |
+| `appointments` | Cada atendimento registrado | N:1 com `customers` e `csv_imports` |
+| `messages` | O pedido de avaliação e seu ciclo (sem o texto) | 1:1 com `appointments` |
+| `click_events` | Cada clique no link curto | N:1 com `messages` |
+| `review_snapshots` | Foto diária do total de avaliações e da nota | N:1 com `businesses`; 1 por dia |
+| `opt_outs` | Telefones que pediram para sair | N:1 com `businesses` |
+| `subscriptions` | Trial e assinatura | 1:1 com `businesses` |
+| `csv_imports` | Histórico e erros de cada importação | N:1 com `businesses` |
+| `webhook_events` | Log idempotente de webhooks (Stripe, Z-API) | sem FK |
+
+```
+auth.users 1─1 businesses 1─1 subscriptions
+                   │      1─1 whatsapp_connections
+                   ├─N templates
+                   ├─N review_snapshots
+                   ├─N opt_outs
+                   ├─N csv_imports 1─N appointments
+                   └─N customers 1─N appointments 1─1 messages 1─N click_events
+```
+
+## Tabelas
+
+### `businesses`
+
+| Coluna | Tipo | Regra |
+| --- | --- | --- |
+| `id` | uuid PK | |
+| `owner_id` | uuid FK `auth.users`, único | dono da conta |
+| `name` | text | 2–60 caracteres; `{nome_negocio}` |
+| `segment` | `segment_t` | salao, barbearia, estetica, odontologia, outro |
+| `city`, `state` | text, char(2) | busca no Google |
+| `phone_e164` | text | telefone do negócio (opcional) |
+| `owner_whatsapp_e164` | text | recebe alertas |
+| `google_place_id`, `google_place_name`, `google_address` | text | Places API |
+| `review_url` | text | link de destino do `/r/[token]` |
+| `delay_minutes` | int | 60–2880, padrão 120 (RN-08) |
+| `send_window_start`, `send_window_end` | time | padrão 09:00–20:00 |
+| `send_weekdays` | smallint[] | padrão seg–sáb (`{1..6}`, 0 = domingo) |
+| `default_service_time` | time | hora usada no CSV sem hora (RN-06) |
+| `timezone` | text | `America/Sao_Paulo` |
+| `monthly_send_limit` | int | padrão 500 (RN-18) |
+| `onboarding_completed_at`, `activated_at` | timestamptz | ativação (RN-04) |
+| `terms_version`, `terms_accepted_at` | text, timestamptz | aceite dos termos (nulos até o aceite, no caso de login Google) |
+| `deleted_at` | timestamptz | exclusão de conta (apagar em 30 dias) |
+
+Trigger `on_auth_user_created` (em `auth.users`) cria o negócio a partir do `raw_user_meta_data` do cadastro (`business_name`, `owner_whatsapp`, `terms_version`, `terms_accepted_at`; nome padrão "Meu negócio"). Em seguida, o trigger `businesses_create_trial` cria a linha em `subscriptions` com status `trialing` e 7 dias de trial (RN-01).
+
+### `whatsapp_connections`
+
+`provider` (`zapi` | `meta_cloud`), `instance_id` (único), `instance_token_secret_id` (referência ao Supabase Vault — nunca o token em texto puro), `phone_e164`, `status` (`pending_qr`, `connected`, `disconnected`, `banned`), `status_changed_at`, `last_alert_at` (controle do lembrete de 24h da RN-14).
+
+### `templates`
+
+`business_id` nulo = preset global (3 linhas inseridas pela migração). `body` com no máximo 600 caracteres e obrigatoriamente com `{link_avaliacao}`. Apenas 1 template `is_active` por negócio (índice único parcial). No onboarding, o preset escolhido é **copiado** para o negócio com `is_active = true`.
+
+### `customers`
+
+| Coluna | Tipo | Regra |
+| --- | --- | --- |
+| `name` | text | 2–60 caracteres |
+| `phone_e164` | text | E.164 validado por regex; único por negócio |
+| `consent_at` | timestamptz | obrigatório para disparar (RN-17) |
+| `consent_source` | `consent_source_t` | manual, csv_declaration, test |
+
+`consent_at` e `consent_source` são preenchidos juntos ou ficam ambos nulos.
+
+### `appointments`
+
+`customer_id`, `served_at` (data/hora do atendimento, UTC), `source` (`manual`, `csv`, `test`), `csv_import_id` opcional.
+
+### `messages`
+
+| Coluna | Tipo | Regra |
+| --- | --- | --- |
+| `appointment_id` | uuid FK, único | 1 mensagem por atendimento |
+| `customer_id`, `template_id` | uuid FK | template usado (o texto não é salvo) |
+| `status` | `msg_status_t` | ver `spec.md` §5 |
+| `scheduled_for` | timestamptz | RN-08 |
+| `token` | text único | 8 caracteres alfanuméricos, link `/r/{token}` |
+| `attempts`, `next_attempt_at`, `failed_reason` | | RN-13 |
+| `provider_message_id` | text | id da Z-API, liga os webhooks de status |
+| `sent_at`, `delivered_at`, `read_at` | timestamptz | enviado / entregue / lido |
+| `first_clicked_at`, `click_count` | | RN-10 |
+| `reviewed_marked_at` | timestamptz | "avaliou" marcado pelo dono |
+| `is_test` | boolean | envio de teste, fora das métricas e do limite |
+
+Escrita apenas pelo servidor (service role): o navegador só lê.
+
+### `click_events`
+
+`message_id`, `business_id`, `clicked_at`, `user_agent`, `ip_hash` (SHA-256 com `CLICK_IP_HASH_SALT`), `is_bot`. Linhas com mais de 90 dias são apagadas pelo job de limpeza.
+
+### `review_snapshots`
+
+1 linha por negócio por dia: `total_reviews`, `rating`. Base do indicador "Avaliações novas" (RN-15).
+
+### `opt_outs`
+
+`phone_e164` + `source` (`whatsapp_reply`, `link`, `owner`). Único por negócio. Sobrevive à exclusão do cliente, para o descadastro continuar valendo.
+
+### `subscriptions`
+
+`status` (`trialing`, `active`, `past_due`, `expired`, `canceled`), `plan` (`monthly` = R$ 29,90, `annual` = R$ 250,00), `trial_ends_at`, `current_period_end`, `billing_provider`, `provider_customer_id`, `provider_subscription_id`. Escrita apenas pelos webhooks do Stripe e pelo job de trial.
+
+### `csv_imports`
+
+Contadores (`total_rows`, `valid_rows`, `error_rows`, `duplicate_rows`), `errors` em jsonb (`[{linha, motivo}]`), `consent_declared_at` (declaração de consentimento da RN-17) e `confirmed_at`.
+
+### `webhook_events`
+
+`provider` + `external_id` únicos garantem idempotência: o handler grava o evento primeiro e ignora repetições.
+
+## Funções
+
+| Função | Uso |
+| --- | --- |
+| `my_business_id()` | negócio do usuário logado; base das policies de RLS |
+| `handle_new_user()` | trigger de signup em `auth.users`: cria o negócio (RN-01) |
+| `create_trial_subscription()` | trigger da RN-01: cria o trial de 7 dias |
+| `sent_this_month(business_id)` | contagem para o limite mensal (RN-18), no fuso do negócio |
+
+## RLS
+
+| Tabela | Usuário logado | Service role |
+| --- | --- | --- |
+| `businesses` | lê e escreve a própria linha | tudo |
+| `customers`, `appointments`, `csv_imports`, `templates` (próprios) | lê e escreve | tudo |
+| `templates` (presets) | lê | tudo |
+| `messages`, `click_events`, `review_snapshots`, `opt_outs`, `subscriptions`, `whatsapp_connections` | só lê | tudo |
+| `webhook_events` | nada | tudo |
+
+## Consultas do painel
+
+- **Enviadas no período:** `count(*) from messages where status = 'sent' and not is_test and sent_at between :ini and :fim`.
+- **Uso do limite:** `sent_this_month(:business_id)` ÷ `monthly_send_limit`.
+- **Cliques:** mesmo recorte com `first_clicked_at is not null`; taxa = cliques ÷ enviadas.
+- **Avaliações novas:** `total_reviews` do snapshot mais recente − `total_reviews` do último snapshot em ou antes de `:ini`.
+- **Nota atual:** `rating` do snapshot mais recente.
