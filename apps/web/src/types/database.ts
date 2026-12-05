@@ -371,6 +371,16 @@ export type Database = {
           processed_at: Timestamp | null;
           error: string | null;
           created_at: Timestamp;
+          /** Eventos financeiros: applied | duplicate | ignored_stale | reconcile_* | rejected_* */
+          result: string | null;
+          attempts: number;
+          reconcile_reason: string | null;
+          /** Conciliação concluída por ação humana (só para reconcile_* / rejected_*). */
+          resolved_at: Timestamp | null;
+          /** Prazo da reserva feita por claim_billing_events. */
+          locked_until: Timestamp | null;
+          /** Token da reserva vigente (fencing): exigido para concluir ou registrar falha. */
+          lock_token: string | null;
         };
         Insert: { provider: string; external_id: string; event_type: string; payload: unknown };
         Update: { processed_at?: Timestamp | null; error?: string | null };
@@ -388,6 +398,15 @@ export type Database = {
         Returns: "reserved" | "already_reserved" | "test" | "ineligible" | "no_credit";
       };
       release_credit: { Args: { p_message_id: string }; Returns: "released" | "lost" | "none" };
+      claim_billing_events: {
+        Args: { p_limit?: number; p_provider?: string; p_lease_seconds?: number };
+        Returns: Database["public"]["Tables"]["webhook_events"]["Row"][];
+      };
+      finish_billing_event: {
+        Args: { p_id: number; p_lock_token: string; p_result: string; p_reconcile_reason?: string | null };
+        Returns: boolean;
+      };
+      fail_billing_event: { Args: { p_id: number; p_lock_token: string; p_error: string }; Returns: boolean };
       plan_credits: { Args: { p_plan: string }; Returns: number | null };
       apply_payment_event: {
         Args: {
