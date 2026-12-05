@@ -138,7 +138,7 @@ variações T4a/T4b/T4c, e X3a/X3b/X3c são registrados separadamente no formul�
 
 ### 3.2 Existência da C2 e regra de bloqueio
 
-Com o 1º vencimento em hoje + 5 ou hoje, a data estimada de geração da C2 (vencimento − 40 dias) é **anterior** à
+Com o 1º vencimento em hoje + 5, amanhã ou hoje, a data estimada de geração da C2 (vencimento − 40 dias) é **anterior** à
 criação da assinatura. Não está documentado se o Asaas gera, na criação, cobranças cuja janela já passou [H]. A C2
 **não é presumida** em nenhum dia.
 
