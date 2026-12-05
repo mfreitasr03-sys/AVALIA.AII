@@ -4,10 +4,22 @@ import { useState, useTransition } from "react";
 import { cancelMessage, deleteCustomer, sendNow } from "@/app/(app)/clientes/actions";
 import { Button } from "@/components/ui/button";
 
-type Props = { messageId: string; customerId: string; customerName: string; canSend: boolean; canCancel: boolean };
+type Props = {
+  messageId: string;
+  customerId: string;
+  customerName: string;
+  canSend: boolean;
+  canCancel: boolean;
+  /** Envio incerto: reenvio só depois de confirmação explícita. */
+  uncertain?: boolean;
+};
 
-export function RowActions({ messageId, customerId, customerName, canSend, canCancel }: Props) {
+export const UNCERTAIN_RESEND_WARNING =
+  "Esta mensagem pode já ter sido entregue. Confira no WhatsApp do negócio antes; reenviar pode duplicar.";
+
+export function RowActions({ messageId, customerId, customerName, canSend, canCancel, uncertain = false }: Props) {
   const [pending, startTransition] = useTransition();
+  const [confirming, setConfirming] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
 
   function run(fn: () => Promise<{ error?: string; success?: string }>) {
@@ -21,7 +33,33 @@ export function RowActions({ messageId, customerId, customerName, canSend, canCa
 
   return (
     <div className="space-y-1">
+      {uncertain && confirming ? (
+        <div role="alertdialog" aria-label="Confirmar reenvio" className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
+          <p>{UNCERTAIN_RESEND_WARNING}</p>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={pending}
+              onClick={() => {
+                setConfirming(false);
+                run(() => sendNow(messageId, true));
+              }}
+            >
+              Confirmar reenvio
+            </Button>
+            <Button size="sm" variant="ghost" disabled={pending} onClick={() => setConfirming(false)}>
+              Voltar
+            </Button>
+          </div>
+        </div>
+      ) : null}
       <div className="flex flex-wrap gap-2">
+        {uncertain && !confirming ? (
+          <Button size="sm" variant="outline" disabled={pending} onClick={() => setConfirming(true)}>
+            Reenviar mesmo assim
+          </Button>
+        ) : null}
         {canSend ? (
           <Button size="sm" variant="outline" disabled={pending} onClick={() => run(() => sendNow(messageId))}>
             Disparar agora

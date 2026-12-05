@@ -145,7 +145,10 @@ Livro só de inclusão (sem UPDATE/DELETE para nenhum papel da API). `entry_type
 - Consumo só dentro da validade (`valid_from` ≤ agora < `expires_at`). Estorno: um por par concessão/mensagem e nunca maior que o consumido.
 - Expiração e revogação: uma por concessão e sempre do saldo restante inteiro (zeram a concessão); depois disso a concessão fica encerrada, sem consumo nem estorno.
 - Consumo e estorno exigem `message_id` do mesmo negócio. Se o titular for excluído (LGPD), `message_id` vira nulo e o lançamento financeiro permanece.
-- Saldo do negócio = soma de `remaining` das concessões válidas (`now()` entre `valid_from` e `expires_at`). O motor de consumo (ordem, reserva atômica) entra no PR seguinte; até lá o envio segue a RN-18.
+- Saldo do negócio = soma de `remaining` das concessões válidas (`now()` entre `valid_from` e `expires_at`). Concessão utilizável = aberta (sem `expire`/`revoke`), vigente e com saldo.
+- No máximo **um consumo em aberto por mensagem** (consumo − estornos): regra do trigger, com trava na mensagem. Depois de estornada, a mensagem pode consumir de novo; o histórico fica no ledger.
+- Revogação/expiração aceitam valor 0 quando o saldo já é 0, para encerrar uma concessão toda consumida. Estorno é recusado em concessão encerrada ou vencida por data.
+- O signup cria a concessão `trial` (10 créditos até `trial_ends_at`).
 
 ### `webhook_events`
 
@@ -161,8 +164,11 @@ Livro só de inclusão (sem UPDATE/DELETE para nenhum papel da API). `entry_type
 | `sent_this_month(business_id)` | contagem para o limite mensal (RN-18), no fuso do negócio |
 | `connect_whatsapp(instance_id, token)` | onboarding e configurações: guarda o token no Vault e grava `whatsapp_connections` do negócio logado (volta para `pending_qr`) |
 | `get_whatsapp_credentials(business_id)` | só service role: ID e token da Z-API (lidos do Vault) |
-| `claim_due_messages(limit)` | só service role: reserva mensagens vencidas, 1 por negócio, `SKIP LOCKED`, revalidando o status na linha travada (sem reserva dupla em execuções simultâneas); marca como `failed` as presas em `sending` há > 10 min |
-| `claim_message(message_id, business_id)` | só service role: reserva uma mensagem para "Disparar agora" |
+| `claim_due_messages(limit)` | só service role: reserva mensagens vencidas, 1 por negócio, `SKIP LOCKED`, revalidando o status na linha travada (sem reserva dupla em execuções simultâneas); marca como `send_uncertain` as presas em `sending` há > 10 min (podem ter sido entregues); nunca reserva `send_uncertain` |
+| `claim_message(message_id, business_id, confirm_uncertain = false)` | só service role: reserva uma mensagem para "Disparar agora"; `send_uncertain` só com `confirm_uncertain = true` |
+| `available_credits(business_id)` | só service role: saldo utilizável agora |
+| `reserve_credit(message_id)` | só service role: reserva 1 crédito antes do envio, com trava na assinatura; idempotente. Devolve `reserved`, `already_reserved`, `test`, `ineligible` ou `no_credit` |
+| `release_credit(message_id)` | só service role: devolve o consumo em aberto após recusa confirmada; `lost` se a concessão estiver encerrada ou vencida |
 | `credit_grant_init()` / `credit_grant_open_ledger()` | triggers de `credit_grants`: saldo inicial e lançamento `grant` |
 | `credit_ledger_apply()` | trigger de `credit_ledger`: valida negócio, mensagem e estorno, e aplica o lançamento em `remaining` |
 | `register_click(token, user_agent, ip_hash, is_bot)` | só service role: grava o clique e devolve o `review_url` (RN-10) |

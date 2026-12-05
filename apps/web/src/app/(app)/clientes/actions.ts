@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { z } from "zod";
 import { requireReadyBusiness } from "@/lib/business";
 import { CANCELABLE_STATUSES } from "@/lib/message-status";
 import { parseAppointmentsCsv, type CsvPreview } from "@/lib/csv";
@@ -157,11 +158,20 @@ export async function deleteCustomer(customerId: string): Promise<{ error?: stri
   return {};
 }
 
+const sendNowSchema = z.object({ messageId: z.string().uuid(), confirmUncertain: z.boolean() });
+
 /** "Disparar agora": ignora o tempo de espera, mas respeita consentimento, opt-out, limite, conexão e horário. */
-export async function sendNow(messageId: string): Promise<{ error?: string; success?: string }> {
+export async function sendNow(messageId: string, confirmUncertain = false): Promise<{ error?: string; success?: string }> {
+  const parsed = sendNowSchema.safeParse({ messageId, confirmUncertain });
+  if (!parsed.success) return { error: GENERIC_ERROR };
   const { business } = await requireReadyBusiness();
   const admin = createAdminClient();
-  const { data: claimed, error } = await admin.rpc("claim_message", { p_message_id: messageId, p_business_id: business.id });
+  const { data: claimed, error } = await admin.rpc("claim_message", {
+    p_message_id: parsed.data.messageId,
+    p_business_id: business.id,
+    // Envio incerto só é reservado com confirmação explícita (a proteção está no banco).
+    p_confirm_uncertain: parsed.data.confirmUncertain,
+  });
   if (error) {
     console.error("[clientes.sendNow]", error.message);
     return { error: GENERIC_ERROR };
@@ -173,6 +183,7 @@ export async function sendNow(messageId: string): Promise<{ error?: string; succ
   revalidatePath("/clientes");
   revalidatePath("/dashboard");
   if (outcome.result === "sent") return { success: "Pedido de avaliação enviado." };
+  if (outcome.result === "uncertain") return { error: outcome.detail };
   if (outcome.result === "rescheduled") return { success: `${outcome.detail} Enviaremos na próxima abertura do horário.` };
   return { error: outcome.detail };
 }

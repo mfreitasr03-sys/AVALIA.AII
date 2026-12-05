@@ -14,6 +14,8 @@ const BASE: Record<MessageStatus, { label: string; tone: StatusTone }> = {
   scheduled: { label: "Agendado", tone: "info" },
   waiting_connection: { label: "Aguardando WhatsApp", tone: "warning" },
   paused_billing: { label: "Pausado (assinatura)", tone: "warning" },
+  paused_quota: { label: "Pausado (sem créditos)", tone: "warning" },
+  send_uncertain: { label: "Envio incerto", tone: "warning" },
   sending: { label: "Enviando", tone: "info" },
   sent: { label: "Enviado", tone: "success" },
   failed: { label: "Falhou", tone: "danger" },
@@ -40,7 +42,10 @@ export const MANUAL_SEND_STATUSES: readonly MessageStatus[] = [
   "scheduled",
   "waiting_connection",
   "paused_billing",
+  "paused_quota",
   "failed",
   "skipped_quota",
 ];
-export const CANCELABLE_STATUSES: readonly MessageStatus[] = ["scheduled", "waiting_connection", "paused_billing"];
+/** Envio incerto: reenvio só com confirmação explícita do dono (pode duplicar). */
+export const UNCERTAIN_STATUSES: readonly MessageStatus[] = ["send_uncertain"];
+export const CANCELABLE_STATUSES: readonly MessageStatus[] = ["scheduled", "waiting_connection", "paused_billing", "paused_quota"];

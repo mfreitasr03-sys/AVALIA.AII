@@ -377,13 +377,19 @@ export type Database = {
       my_business_id: { Args: Record<string, never>; Returns: string };
       connect_whatsapp: { Args: { p_instance_id: string; p_token: string }; Returns: undefined };
       sent_this_month: { Args: { p_business_id: string }; Returns: number };
+      available_credits: { Args: { p_business_id: string }; Returns: number };
+      reserve_credit: {
+        Args: { p_message_id: string };
+        Returns: "reserved" | "already_reserved" | "test" | "ineligible" | "no_credit";
+      };
+      release_credit: { Args: { p_message_id: string }; Returns: "released" | "lost" | "none" };
       get_whatsapp_credentials: { Args: { p_business_id: string }; Returns: { instance_id: string; token: string }[] };
       claim_due_messages: {
         Args: { p_limit?: number };
         Returns: Database["public"]["Tables"]["messages"]["Row"][];
       };
       claim_message: {
-        Args: { p_message_id: string; p_business_id: string };
+        Args: { p_message_id: string; p_business_id: string; p_confirm_uncertain?: boolean };
         Returns: Database["public"]["Tables"]["messages"]["Row"][];
       };
       register_click: {

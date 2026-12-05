@@ -4,7 +4,13 @@ import { CsvImport } from "@/components/features/clients/csv-import";
 import { RowActions } from "@/components/features/clients/row-actions";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireReadyBusiness } from "@/lib/business";
-import { CANCELABLE_STATUSES, MANUAL_SEND_STATUSES, messageStatusLabel, type StatusTone } from "@/lib/message-status";
+import {
+  CANCELABLE_STATUSES,
+  MANUAL_SEND_STATUSES,
+  UNCERTAIN_STATUSES,
+  messageStatusLabel,
+  type StatusTone,
+} from "@/lib/message-status";
 import { createClient } from "@/lib/supabase/server";
 import { cn } from "@/lib/utils";
 
@@ -112,6 +118,7 @@ export default async function ClientsPage() {
                       customerName={customer?.name ?? "este cliente"}
                       canSend={MANUAL_SEND_STATUSES.includes(row.status)}
                       canCancel={CANCELABLE_STATUSES.includes(row.status)}
+                      uncertain={UNCERTAIN_STATUSES.includes(row.status)}
                     />
                   </li>
                 );
