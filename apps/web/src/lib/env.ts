@@ -24,6 +24,15 @@ export function getServerConfig() {
   };
 }
 
+/** Provedor de pagamento (Asaas). Padrão: sandbox — produção só com ASAAS_BASE_URL explícita. */
+export function getBillingConfig() {
+  return {
+    asaasApiKey: process.env.ASAAS_API_KEY || undefined,
+    asaasBaseUrl: process.env.ASAAS_BASE_URL || "https://api-sandbox.asaas.com/v3",
+    asaasUserAgent: process.env.ASAAS_USER_AGENT || "Anota.Ai/1.0",
+  };
+}
+
 export class MissingConfigError extends Error {
   constructor(readonly variable: string) {
     super(`Configuração do servidor incompleta: defina ${variable}.`);
