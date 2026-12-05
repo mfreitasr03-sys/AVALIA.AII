@@ -20,6 +20,7 @@ Object.assign(process.env, {
   NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon",
   SUPABASE_SERVICE_ROLE_KEY: "service",
   ZAPI_BASE_URL: ZAPI_URL,
+  ZAPI_CLIENT_TOKEN: "client-token-teste",
   ZAPI_WEBHOOK_SECRET: "whsec-teste",
   CRON_SECRET: "cron-teste",
   NEXT_PUBLIC_APP_URL: "https://app.anota.test",
@@ -36,9 +37,18 @@ const zapi = {
   connected: false,
   sent: [] as { phone: string; message: string; messageId: string }[],
   webhookUrl: null as string | null,
+  requests: 0,
 };
 
+// Simula falha do banco ao gravar o resultado de um envio já feito (PATCH status=sent).
+const dbFaults = { failSentPersist: 0 };
+
 function zapiFetch(url: URL, init: RequestInit | undefined): Response {
+  zapi.requests += 1;
+  const clientToken = (init?.headers as Record<string, string> | undefined)?.["Client-Token"];
+  if (clientToken !== "client-token-teste") {
+    return Response.json({ error: "your client-token is not configured" }, { status: 400 });
+  }
   const match = /^\/instances\/([^/]+)\/token\/([^/]+)\/(.+)$/.exec(url.pathname);
   if (!match) return new Response("not found", { status: 404 });
   const [, instanceId, token, endpoint] = match;
@@ -175,7 +185,14 @@ describeIfDb("fluxo de ponta a ponta: conectar → cadastrar → cron → clique
     const fakeSupabase = createFakePostgrest(pool, { role: "service_role" });
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
-      if (url.origin === SUPABASE_URL) return fakeSupabase(input, init);
+      if (url.origin === SUPABASE_URL) {
+        const body = typeof init?.body === "string" ? init.body : "";
+        if (dbFaults.failSentPersist > 0 && init?.method === "PATCH" && url.pathname.endsWith("/messages") && body.includes('"status":"sent"')) {
+          dbFaults.failSentPersist -= 1;
+          return Response.json({ code: "08006", message: "conexão com o banco perdida (simulada)" }, { status: 503 });
+        }
+        return fakeSupabase(input, init);
+      }
       if (url.origin === ZAPI_URL) return zapiFetch(url, init);
       throw new Error(`fetch inesperado no teste: ${url}`);
     }) as typeof fetch;
@@ -380,5 +397,46 @@ describeIfDb("fluxo de ponta a ponta: conectar → cadastrar → cron → clique
     const outcome = await processClaimedMessage(admin, claimed!, { manual: true });
     expect(outcome.result).toBe("sent");
     expect((await message("+5521966665555")).status).toBe("sent");
+  });
+  it("falha ao gravar o resultado depois de enviar: nunca reenvia", async () => {
+    await register("Fabi", "+5521944443333", true);
+    dbFaults.failSentPersist = 3; // todas as tentativas de gravar 'sent' falham
+    const before = zapi.sent.length;
+    const res = await runCron();
+    expect(res.body).toMatchObject({ claimed: 1, sent: 1 });
+    expect(zapi.sent.length).toBe(before + 1);
+    expect((await message("+5521944443333")).status).toBe("sending"); // não foi reagendada
+
+    expect((await runCron()).body).toMatchObject({ claimed: 0 }); // não é reservada de novo
+    await sql("update messages set claimed_at = now() - interval '11 minutes' where status = 'sending'");
+    await runCron();
+    const fabi = await message("+5521944443333");
+    expect(fabi.status).toBe("failed");
+    expect(fabi.failed_reason).toMatch(/Envio interrompido/);
+    expect(zapi.sent.length).toBe(before + 1); // continua um único envio
+  });
+
+  it("falha momentânea ao gravar: grava na nova tentativa, com um único envio", async () => {
+    await register("Gabi", "+5521933332222", true);
+    dbFaults.failSentPersist = 1;
+    const before = zapi.sent.length;
+    expect((await runCron()).body).toMatchObject({ sent: 1 });
+    expect(zapi.sent.length).toBe(before + 1);
+    expect((await message("+5521933332222")).status).toBe("sent");
+  });
+
+  it("sem ZAPI_CLIENT_TOKEN: não chama a Z-API e explica o motivo sem mudar o estado da conexão", async () => {
+    const saved = process.env.ZAPI_CLIENT_TOKEN;
+    delete process.env.ZAPI_CLIENT_TOKEN;
+    try {
+      const requestsBefore = zapi.requests;
+      const view = await sync(true);
+      expect(view.status).toBe("connected");
+      expect(view.lastError).toBe("Configuração do servidor incompleta: defina ZAPI_CLIENT_TOKEN.");
+      expect(zapi.requests).toBe(requestsBefore);
+      expect((await connection())?.status).toBe("connected");
+    } finally {
+      process.env.ZAPI_CLIENT_TOKEN = saved;
+    }
   });
 });

@@ -87,7 +87,7 @@ src/
 ## Fluxo de trabalho com Claude
 1. Sempre leia `docs/spec.md` antes de implementar uma feature nova
 2. Implemente em incrementos pequenos e testáveis
-3. Ao criar ou alterar tabela, crie uma nova migração em `supabase/migrations` e atualize `docs/data-model.md`
+3. Ao criar ou alterar tabela, crie uma nova migração em `supabase/migrations` (com os GRANTs explícitos da tabela/função: o Supabase não concede mais automaticamente) e atualize `docs/data-model.md`
 4. Ao criar endpoint novo, atualize `docs/api.md`
 5. Toda regra RN-xx implementada ganha pelo menos um teste em Vitest
 6. Rode `pnpm lint`, `pnpm test` e `pnpm build` antes de considerar pronto

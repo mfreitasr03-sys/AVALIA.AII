@@ -16,10 +16,24 @@ export function getAppUrl(): string {
 export function getServerConfig() {
   return {
     zapiBaseUrl: process.env.ZAPI_BASE_URL ?? "https://api.z-api.io",
-    zapiClientToken: process.env.ZAPI_CLIENT_TOKEN || undefined,
+    zapiClientToken: process.env.ZAPI_CLIENT_TOKEN || undefined, // obrigatório: ver requireZapiClientToken
     zapiWebhookSecret: process.env.ZAPI_WEBHOOK_SECRET || undefined,
     cronSecret: process.env.CRON_SECRET || undefined,
     clickIpHashSalt: process.env.CLICK_IP_HASH_SALT || undefined,
     shortLinkBase: process.env.NEXT_PUBLIC_SHORT_LINK_BASE ?? getAppUrl(),
   };
+}
+
+export class MissingConfigError extends Error {
+  constructor(readonly variable: string) {
+    super(`Configuração do servidor incompleta: defina ${variable}.`);
+    this.name = "MissingConfigError";
+  }
+}
+
+/** A Z-API exige o cabeçalho Client-Token (token de segurança da conta) em todas as chamadas. */
+export function requireZapiClientToken(): string {
+  const token = getServerConfig().zapiClientToken;
+  if (!token) throw new MissingConfigError("ZAPI_CLIENT_TOKEN");
+  return token;
 }

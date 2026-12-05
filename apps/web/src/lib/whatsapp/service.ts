@@ -1,6 +1,6 @@
 import "server-only";
 import type { WhatsappStatus } from "@anota/shared";
-import { getAppUrl, getServerConfig } from "@/lib/env";
+import { getAppUrl, getServerConfig, MissingConfigError, requireZapiClientToken } from "@/lib/env";
 import type { AdminClient } from "@/lib/supabase/admin";
 import type { WhatsappConnectionRow } from "@/types/database";
 import { nextConnectionState, type ConnectionEvent } from "./connection-state";
@@ -55,7 +55,7 @@ export async function zapiClientFor(admin: AdminClient, businessId: string): Pro
   const config = getServerConfig();
   return createZapiClient(
     { instanceId: creds.instance_id, token: creds.token },
-    { baseUrl: config.zapiBaseUrl, clientToken: config.zapiClientToken },
+    { baseUrl: config.zapiBaseUrl, clientToken: requireZapiClientToken() },
   );
 }
 
@@ -97,7 +97,17 @@ export async function syncConnection(
   let connection = await getConnection(admin, businessId);
   if (!connection) return { status: null, lastError: null, phone: null };
 
-  const client = await zapiClientFor(admin, businessId);
+  let client: ZapiClient | null;
+  try {
+    client = await zapiClientFor(admin, businessId);
+  } catch (error) {
+    if (error instanceof MissingConfigError) {
+      // Problema do servidor, não da conexão do dono: não muda o estado gravado.
+      console.error("[whatsapp.sync]", error.message);
+      return { ...toView(connection), lastError: error.message };
+    }
+    throw error;
+  }
   if (!client) return toView(connection);
 
   try {

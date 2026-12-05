@@ -145,17 +145,9 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
     link: buildShortLink(getServerConfig().shortLinkBase, message.token),
   });
 
+  let sent: { messageId: string; zaapId: string | null };
   try {
-    const sent = await client.sendText(toZapiPhone(customer.phone_e164), text);
-    await update(admin, message.id, {
-      status: "sent",
-      sent_at: new Date().toISOString(),
-      provider_message_id: sent.messageId,
-      attempts: message.attempts + 1,
-      template_id: template.id,
-      failed_reason: null,
-    });
-    return { messageId: message.id, result: "sent", detail: sent.messageId };
+    sent = await client.sendText(toZapiPhone(customer.phone_e164), text);
   } catch (error) {
     const zapiError =
       error instanceof ZapiError ? error : new ZapiError(error instanceof Error ? error.message : String(error), "transient", null);
@@ -191,6 +183,44 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
     await update(admin, message.id, { status: "failed", attempts: outcome.attempts, failed_reason: outcome.reason });
     return { messageId: message.id, result: "failed", detail: outcome.reason };
   }
+
+  // A partir daqui a mensagem JÁ FOI ENTREGUE à Z-API: nunca reagendar nem reenviar.
+  const persisted = await persistSent(admin, message.id, {
+    status: "sent",
+    sent_at: new Date().toISOString(),
+    provider_message_id: sent.messageId,
+    attempts: message.attempts + 1,
+    template_id: template.id,
+    failed_reason: null,
+  });
+  if (!persisted) {
+    return {
+      messageId: message.id,
+      result: "sent",
+      detail: `${sent.messageId} enviada, mas o resultado não foi gravado; fica em 'sending' e vira 'failed' em 10 min, sem reenvio`,
+    };
+  }
+  return { messageId: message.id, result: "sent", detail: sent.messageId };
+}
+
+/** Intervalos entre tentativas de gravar o resultado de um envio já feito. */
+export const PERSIST_SENT_RETRY_MS = [0, 300, 1_000] as const;
+
+/**
+ * Grava o resultado de um envio bem-sucedido. Nunca lança: se todas as tentativas falharem, a mensagem
+ * continua em 'sending' e a limpeza de claim_due_messages a marca como 'failed' após 10 min, sem reenviar.
+ */
+async function persistSent(admin: AdminClient, id: string, values: MessageUpdate): Promise<boolean> {
+  for (const delay of PERSIST_SENT_RETRY_MS) {
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    try {
+      await update(admin, id, values);
+      return true;
+    } catch (error) {
+      console.error("[worker.persistSent]", id, error instanceof Error ? error.message : error);
+    }
+  }
+  return false;
 }
 
 async function loadTemplate(
