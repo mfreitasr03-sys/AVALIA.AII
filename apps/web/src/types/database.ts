@@ -158,6 +158,7 @@ export type Database = {
           applied_at: Timestamp | null;
           revert_requested_at: Timestamp | null;
           reverted_at: Timestamp | null;
+          sync_reopened_at: Timestamp | null;
           updated_at: Timestamp;
         };
         Insert: never; // só por request_plan_change
@@ -544,7 +545,7 @@ export type Database = {
       claim_plan_change_sync: {
         Args: { p_change_id: string; p_lease_seconds?: number };
         Returns: {
-          status: "claimed" | "in_progress" | "nothing";
+          status: "claimed" | "in_progress" | "quarantine" | "nothing";
           sync_token: string | null;
           provider_subscription_id: string | null;
           target_cents: number | null;
@@ -556,6 +557,8 @@ export type Database = {
         Returns: "recorded" | "lost" | "stale";
       };
       retry_plan_change_sync: { Args: { p_change_id: string }; Returns: boolean };
+      reopen_plan_change_sync: { Args: { p_change_id: string }; Returns: "reopened" | "locked" | "not_applicable" | "not_found" };
+      plan_change_quarantine_until: { Args: { p_change_id: string }; Returns: string | null };
       clear_checkout_creation: {
         Args: { p_row_id: string; p_step: "customer" | "subscription"; p_token?: string | null; p_confirm_absent?: boolean };
         Returns: "cleared" | "not_marked" | "lost" | "locked" | "too_recent" | "not_confirmed" | "not_open";

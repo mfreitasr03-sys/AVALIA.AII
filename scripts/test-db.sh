@@ -260,3 +260,28 @@ case "$FIN" in
   *) echo "FALHA: resultado inesperado da reversão: $FIN"; exit 1 ;;
 esac
 echo "OK: corrida reversão × pagamento × sincronização consistente"
+
+# Reabertura manual concorrente (C4b-1): duas reaberturas e uma reserva ao mesmo tempo
+echo "== corrida na reabertura da sincronização"
+$PSQL >/dev/null <<'SQL'
+update subscription_plan_changes set sync_locked_until = now() - interval '1 second'
+ where id = (select v::uuid from race_pc where k = 'chg');
+update subscription_plan_change_ops set created_at = now() - interval '2 hours' where change_id = (select v::uuid from race_pc where k = 'chg');
+insert into race_pc select 'tok2', sync_token::text from claim_plan_change_sync((select v::uuid from race_pc where k = 'chg'));
+select finish_plan_change_sync((select v::uuid from race_pc where k = 'chg'), (select v::uuid from race_pc where k = 'tok2'), 2990, 'done');
+SQL
+$PSQL -c "begin; select reopen_plan_change_sync($CHG); select pg_sleep(2); commit;" > "$DATA/o1.out" &
+O1=$!
+sleep 0.7
+$PSQL -c "select reopen_plan_change_sync($CHG)" > "$DATA/o2.out" &
+O2=$!
+$PSQL -c "select status from claim_plan_change_sync($CHG)" > "$DATA/o3.out" &
+O3=$!
+wait $O1; wait $O2; wait $O3
+RO1=$(head -1 "$DATA/o1.out"); RO2=$(head -1 "$DATA/o2.out"); RC=$(head -1 "$DATA/o3.out")
+echo "reabertura 1: $RO1 | reabertura 2: $RO2 | reserva concorrente: $RC"
+if [ "$RO1" != "reopened" ] || [ "$RO2" != "not_applicable" ]; then echo "FALHA: reabertura concorrente"; exit 1; fi
+case "$RC" in claimed|nothing) ;; *) echo "FALHA: reserva durante reabertura: $RC"; exit 1 ;; esac
+CLAIMS=$($PSQL -c "select count(*) from claim_plan_change_sync($CHG) where status = 'claimed'")
+if [ "$RC" = "claimed" ] && [ "$CLAIMS" != "0" ]; then echo "FALHA: duas reservas"; exit 1; fi
+echo "OK: reabertura concorrente consistente"

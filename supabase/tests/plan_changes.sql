@@ -263,6 +263,69 @@ select pg_temp.check('repetição: nada a sincronizar; operações registradas s
 select pg_temp.check('pagamento repetido → duplicate, sem nova franquia', pg_temp.pay('R', 'pay_pc_R_new') = 'duplicate');
 reset role;
 
+-- ================================================================ revisão final: quarentena e reabertura manual
+-- S: aplicado depois de reversão incerta (ops: revert/uncertain e revert/refused) → quarentena de 1 hora
+set role service_role;
+select pg_temp.claim('S');
+select pg_temp.check('quarentena: reversão incerta há menos de 1 hora → quarantine, sem reservar',
+  (pg_temp.lastc('S')).status = 'quarantine' and (pg_temp.chg('S')).sync_token is null and (pg_temp.chg('S')).sync_locked_until is null
+  and plan_change_quarantine_until((pg_temp.chg('S')).id) > now());
+select pg_temp.check('quarentena não muda plano, pending_plan nem franquias',
+  (pg_temp.sub('S')).plan = 'essencial' and (pg_temp.sub('S')).pending_plan is null
+  and (select count(*) from credit_grants where business_id = pg_temp.biz('S') and source = 'plan_cycle') = 1);
+reset role;
+update subscription_plan_change_ops set created_at = now() - interval '59 minutes' where change_id = (pg_temp.chg('S')).id and kind = 'revert';
+set role service_role;
+select pg_temp.claim('S');
+select pg_temp.check('quarentena: 59 minutos → ainda quarantine', (pg_temp.lastc('S')).status = 'quarantine');
+reset role;
+update subscription_plan_change_ops set created_at = now() - interval '61 minutes' where change_id = (pg_temp.chg('S')).id and kind = 'revert';
+set role service_role;
+select pg_temp.claim('S');
+select pg_temp.check('quarentena: depois de 1 hora → sincronização normal (apply, valor do plano aplicado)',
+  (pg_temp.lastc('S')).status = 'claimed' and (pg_temp.lastc('S')).kind = 'apply' and (pg_temp.lastc('S')).target = 2990);
+select finish_plan_change_sync((pg_temp.chg('S')).id, (pg_temp.lastc('S')).token, 2990, 'done');
+reset role;
+-- pedido aplicado SEM reversão incerta (A): reabrir não entra em quarentena
+
+-- R (applied/done): reabertura manual
+reset role;
+create temp table r_before as select (select count(*) from subscription_plan_change_ops where change_id = (pg_temp.chg('R')).id) as ops,
+  (pg_temp.sub('R')).plan as plan, (select count(*) from credit_grants where business_id = pg_temp.biz('R')) as grants;
+grant all on r_before to service_role;
+set role service_role;
+select pg_temp.check('reabrir pedido não aplicado (B em requested) → not_applicable',
+  reopen_plan_change_sync((pg_temp.chg('B')).id) = 'not_applicable');
+select pg_temp.check('reabrir pedido inexistente → not_found', reopen_plan_change_sync(gen_random_uuid()) = 'not_found');
+reset role;
+-- reserva vigente impede a reabertura
+update subscription_plan_changes set sync_locked_until = now() + interval '1 minute' where id = (pg_temp.chg('R')).id;
+set role service_role;
+select pg_temp.check('reserva vigente → locked, nada muda', reopen_plan_change_sync((pg_temp.chg('R')).id) = 'locked' and (pg_temp.chg('R')).sync_state = 'done');
+reset role;
+-- execução antiga com reserva vencida e token ainda presente
+update subscription_plan_changes set sync_token = gen_random_uuid(), sync_locked_until = now() - interval '1 second' where id = (pg_temp.chg('R')).id;
+create temp table stale_rtok as select (pg_temp.chg('R')).sync_token as t;
+grant all on stale_rtok to service_role;
+set role service_role;
+select reopen_plan_change_sync((pg_temp.chg('R')).id) as res \gset o1_
+select pg_temp.check('reabertura: applied/pending, token invalidado, data registrada',
+  :'o1_res' = 'reopened' and (pg_temp.chg('R')).status = 'applied' and (pg_temp.chg('R')).sync_state = 'pending'
+  and (pg_temp.chg('R')).sync_token is null and (pg_temp.chg('R')).sync_reopened_at is not null);
+select pg_temp.check('reabertura preserva histórico, plano e franquias',
+  (select count(*) from subscription_plan_change_ops where change_id = (pg_temp.chg('R')).id) = (select ops from r_before)
+  and (pg_temp.sub('R')).plan = (select plan from r_before) and (pg_temp.sub('R')).pending_plan is null
+  and (select count(*) from credit_grants where business_id = pg_temp.biz('R')) = (select grants from r_before));
+select pg_temp.check('execução anterior não finaliza a operação reaberta (fencing) → lost',
+  finish_plan_change_sync((pg_temp.chg('R')).id, (select t from stale_rtok), 2990, 'done') = 'lost' and (pg_temp.chg('R')).sync_state = 'pending');
+select pg_temp.check('reabrir de novo (já pendente) → not_applicable', reopen_plan_change_sync((pg_temp.chg('R')).id) = 'not_applicable');
+select pg_temp.claim('R');
+select pg_temp.check('reaberto: sem reversão incerta não há quarentena; reserva apply com o valor aplicado',
+  (pg_temp.lastc('R')).status = 'claimed' and (pg_temp.lastc('R')).kind = 'apply' and (pg_temp.lastc('R')).target = 2990);
+select finish_plan_change_sync((pg_temp.chg('R')).id, (pg_temp.lastc('R')).token, 2990, 'done') as res \gset o2_
+select pg_temp.check('sincronização reaberta confirmada → applied/done', :'o2_res' = 'recorded' and (pg_temp.chg('R')).sync_state = 'done');
+reset role;
+
 -- ---------------------------------------------------------------- permissões
 set role authenticated;
 set request.jwt.claim.sub = '00000000-0000-0000-0000-0000000005b1';
@@ -271,9 +334,12 @@ select pg_temp.expect_error('dono reverte direto', $q$select revert_plan_change(
 select pg_temp.expect_error('dono reserva sincronização', $q$select * from claim_plan_change_sync(gen_random_uuid())$q$, '42501');
 select pg_temp.expect_error('dono registra resultado', $q$select finish_plan_change_sync(gen_random_uuid(), gen_random_uuid(), 1, 'done')$q$, '42501');
 select pg_temp.expect_error('dono lê histórico', $q$select * from subscription_plan_changes$q$, '42501');
+select pg_temp.expect_error('dono reabre sincronização', $q$select reopen_plan_change_sync(gen_random_uuid())$q$, '42501');
+select pg_temp.expect_error('dono consulta quarentena', $q$select plan_change_quarantine_until(gen_random_uuid())$q$, '42501');
 select pg_temp.expect_error('dono lê operações', $q$select * from subscription_plan_change_ops$q$, '42501');
 reset role;
 set role anon;
+select pg_temp.expect_error('anon reabre sincronização', $q$select reopen_plan_change_sync(gen_random_uuid())$q$, '42501');
 select pg_temp.expect_error('anon pede troca', $q$select * from request_plan_change(gen_random_uuid(), 'essencial', true)$q$, '42501');
 reset role;
 set role service_role;

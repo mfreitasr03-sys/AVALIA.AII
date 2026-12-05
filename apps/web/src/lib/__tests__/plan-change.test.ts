@@ -73,8 +73,8 @@ describe("syncPlanChange (C4b-1)", () => {
     expect(p2.getSubscription).not.toHaveBeenCalled();
   });
 
-  it("reserva em uso ou nada a fazer: nenhuma chamada ao provedor", async () => {
-    for (const status of ["in_progress", "nothing"]) {
+  it("reserva em uso, quarentena ou nada a fazer: nenhuma chamada ao provedor", async () => {
+    for (const status of ["in_progress", "quarantine", "nothing"]) {
       const { admin } = fakeAdmin({ claim_plan_change_sync: { data: [{ ...CLAIM, status }], error: null } });
       const p = provider();
       expect(await syncPlanChange(admin, () => p as never, "chg")).toEqual({ sync: status });

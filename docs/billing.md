@@ -213,14 +213,19 @@ chama `recoverBillingEvents` (`lib/billing/recover-events.ts`): lotes de 25 por 
 - **Reversão × pagamento × sincronização** (migração `20261212000100_plan_change_revert_fix.sql`):
   - o `pending_plan` **não** é limpo ao iniciar a reversão: o novo plano continua aceito até o Asaas confirmar o
     valor anterior; só `finish_plan_change_sync` com `done` limpa (travando `subscriptions` antes do pedido);
-  - a confirmação da reversão falha (`mismatch`) se houver cobrança futura (vencimento a partir do fim do período
-    vigente) já paga com o novo valor;
+  - a reversão é recusada (`new_value_paid`) e a confirmação dela falha (`mismatch`) se houver cobrança paga com o
+    novo valor com vencimento a partir do **início do ciclo vigente** (`current_period_start`): cobrança do ciclo
+    atual, vencida ou futura. Pagamentos históricos (ciclos anteriores) não bloqueiam;
   - pagamento do novo valor durante a reversão (ou depois de reversão recusada/incerta) é aplicado com franquia: o
     trigger marca o pedido `applied`, invalida o token da reversão e agenda nova sincronização com o valor do plano
     aplicado;
   - efeito externo: o `PUT` da reversão pode já ter sido enviado. O prazo da reserva antiga é mantido, então a nova
     sincronização só é reservada depois dele (`in_progress` até lá) e reescreve e confere por leitura o valor do
-    plano aplicado. Enquanto essa sincronização não confirmar, um novo pedido recebe `change_pending`.
+    plano aplicado. Enquanto essa sincronização não confirmar, um novo pedido recebe `change_pending`;
+  - **quarentena** (migração `20261212000200_plan_change_quarantine.sql`): se houver operação de reversão sem
+    confirmação (`uncertain`/`unavailable` em `subscription_plan_change_ops`), o pedido `applied` só é ressincronizado
+    1 hora depois da última delas — `claim_plan_change_sync` devolve `quarantine` (`syncPlanChange` → `{sync:"quarantine"}`)
+    sem reservar e sem efeito financeiro. Fim da espera: `plan_change_quarantine_until(<id>)`.
 - Pendente: não há job que retome sincronizações pendentes; a repetição é feita chamando `syncPlanChange`.
 
 ### Recusa definitiva ao aplicar a troca (recuperação manual)
@@ -235,6 +240,39 @@ atual), mas o pedido em aberto bloqueia novos pedidos (`change_pending`).
    `select retry_plan_change_sync('<id>');` e chamar `syncPlanChange` (o mesmo `PUT` idempotente + leitura).
 3. Se a troca não for mais possível: reverter (`revertPlanChange`), que devolve o valor anterior, confirma por leitura e
    só então limpa o `pending_plan` — liberando novos pedidos.
+
+### Divergência de valor após troca de plano (procedimento do operador)
+
+Sintoma: o Asaas cobra um valor diferente do preço do plano atual (ex.: um `PUT` antigo processado tardiamente).
+O pagamento desse valor é registrado **sem franquia** e cai na conciliação. Nada é concedido automaticamente.
+
+1. **Identificar** na `billing_events_attention` (service role):
+   ```sql
+   select a.id, a.external_id, a.payment_id, a.result, a.created_at, p.business_id, p.plan as plano_pago, p.amount_cents
+     from billing_events_attention a
+     join payments p on p.provider = a.provider and p.provider_payment_id = a.payment_id
+    where a.attention = 'reconciliation' and a.result in ('reconcile_unexpected_plan', 'rejected_mismatch');
+   ```
+2. **Relacionar ao pedido de troca** do mesmo negócio:
+   ```sql
+   select c.id, c.status, c.sync_state, c.from_plan, c.to_plan, c.from_price_cents, c.to_price_cents,
+          c.created_at, c.applied_at, c.reverted_at, s.plan as plano_atual
+     from subscription_plan_changes c join subscriptions s on s.business_id = c.business_id
+    where c.business_id = '<business_id>' order by c.created_at desc;
+   -- tentativas: select * from subscription_plan_change_ops where change_id = '<id>' order by id;
+   ```
+3. **Conferir o valor no Asaas** (painel ou `GET /v3/subscriptions/<provider_subscription_id>` e
+   `/payments`): valor da assinatura e das cobranças pendentes × preço do `plano_atual`. Registrar no chamado.
+4. **Reabrir a sincronização** (só com divergência confirmada no passo 3):
+   `select reopen_plan_change_sync('<change_id>');` — `reopened`: o pedido `applied/done` volta a pendente, o token
+   anterior é invalidado e plano, pagamentos e franquias não mudam; `locked`: há reserva vigente, aguardar;
+   `not_applicable`: o pedido não está `applied/done`. Em seguida, chamar `syncPlanChange` (`PUT` + leitura). Se
+   devolver `quarantine`, aguardar o horário de `plan_change_quarantine_until`.
+5. **Pagamento sem franquia**: decisão manual e registrada no chamado —
+   - **ajuste autorizado**: conceder os créditos do ciclo por `credit_grants` com `source = 'adjustment'` (quantidade e
+     validade do ciclo pago, com referência ao pagamento no chamado);
+   - ou **estorno** do pagamento no Asaas (o evento de estorno é processado normalmente).
+   Depois, marcar o evento como conciliado (`resolved_at`). Nunca reprocessar o evento para "forçar" a franquia.
 
 ## Conciliação de checkout `unconfirmed` (procedimento do operador)
 

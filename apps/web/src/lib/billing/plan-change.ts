@@ -39,6 +39,8 @@ export type SyncResult =
   | { sync: "failed"; reason: string }
   /** Outra sincronização em andamento. */
   | { sync: "in_progress" }
+  /** Quarentena: reversão anterior sem confirmação; nova sincronização só 1 hora após ela (sem efeito financeiro). */
+  | { sync: "quarantine" }
   | { sync: "nothing" };
 
 export type RequestPlanChangeResult =
@@ -102,11 +104,12 @@ export async function syncPlanChange(admin: AdminClient, provider: () => Billing
   const claim = data?.[0];
   if (!claim || claim.status === "nothing") return { sync: "nothing" };
   if (claim.status === "in_progress") return { sync: "in_progress" };
+  if (claim.status === "quarantine") return { sync: "quarantine" };
   const token = claim.sync_token!;
   const subscriptionId = claim.provider_subscription_id!;
   const target = claim.target_cents!;
 
-  // Reversão: uma cobrança FUTURA já paga com o novo valor impede a confirmação (o pagamento ainda vai chegar e o
+  // Reversão: uma cobrança do ciclo vigente em diante já paga com o novo valor impede a confirmação (o pagamento ainda vai chegar e o
   // novo plano precisa continuar aceito; o trigger então aplica o plano e agenda a sincronização correta).
   let paidGuard: { newPriceCents: number; fromDate: string } | null = null;
 
@@ -163,12 +166,15 @@ export async function revertPlanChange(
     return { status: "refused", reason: change?.status === "applied" ? "already_applied" : "not_open" };
   }
 
-  // Cobrança com o novo valor já paga no provedor (mesmo que o evento ainda não tenha chegado): não reverte.
+  // Cobrança do ciclo vigente em diante já paga com o novo valor no provedor (mesmo que o evento ainda não tenha
+  // chegado): não reverte. Mesma janela da confirmação (revertGuard): pagamentos históricos não bloqueiam.
   let billing: BillingProvider;
   try {
+    const guard = await revertGuard(admin, input.changeId);
+    if (!guard) return { status: "retry", reason: "dados da reversão indisponíveis" };
     billing = provider();
     const charges = await billing.listSubscriptionCharges(change.provider_subscription_id);
-    if (charges.some((c) => !c.deleted && PAID.has(c.status) && c.amountCents === change.to_price_cents)) {
+    if (charges.some((c) => !c.deleted && PAID.has(c.status) && c.amountCents === guard.newPriceCents && c.dueDate >= guard.fromDate)) {
       return { status: "refused", reason: "new_value_paid" };
     }
   } catch (e) {
@@ -204,13 +210,17 @@ async function confirmed(
   return charges.filter((c) => !c.deleted && OPEN.has(c.status)).every((c) => c.amountCents === target) ? "ok" : "different";
 }
 
-/** Novo preço do pedido e início do próximo ciclo (data SP do fim do período vigente): cobranças a partir daí. */
+/**
+ * Novo preço do pedido e início do CICLO VIGENTE (data SP de current_period_start): cobranças pagas com o novo
+ * valor a partir daí (ciclo vigente, vencidas e futuras) impedem a confirmação; pagamentos históricos, de ciclos
+ * anteriores (ex.: quando o cliente já esteve no outro plano), não.
+ */
 async function revertGuard(admin: AdminClient, changeId: string): Promise<{ newPriceCents: number; fromDate: string } | null> {
   const { data: change } = await admin.from("subscription_plan_changes").select("business_id, to_price_cents").eq("id", changeId).maybeSingle();
   if (!change) return null;
-  const { data: sub } = await admin.from("subscriptions").select("current_period_end").eq("business_id", change.business_id).maybeSingle();
-  if (!sub?.current_period_end) return null;
-  return { newPriceCents: change.to_price_cents, fromDate: SP_DATE.format(new Date(sub.current_period_end)) };
+  const { data: sub } = await admin.from("subscriptions").select("current_period_start").eq("business_id", change.business_id).maybeSingle();
+  if (!sub?.current_period_start) return null;
+  return { newPriceCents: change.to_price_cents, fromDate: SP_DATE.format(new Date(sub.current_period_start)) };
 }
 const SP_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" });
 

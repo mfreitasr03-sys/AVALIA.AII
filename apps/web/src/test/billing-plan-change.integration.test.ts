@@ -328,6 +328,8 @@ describeIfDb("troca de plano agendada (C4b-1)", () => {
       [`pay_${b.k}_1`],
     );
     expect(g!.n).toBe(1);
+    expect(await s.sync(res.changeId)).toEqual({ sync: "quarantine" }); // reversão incerta há menos de 1 hora
+    await sql("update subscription_plan_change_ops set created_at = now() - interval '61 minutes' where change_id = $1 and kind = 'revert'", [res.changeId]);
     expect(await s.sync(res.changeId)).toEqual({ sync: "done" });
     expect(asaas.subs.get(b.subId)!.value).toBe(29.9);
     expect(await change(res.changeId)).toMatchObject({ status: "applied", sync_state: "done" });
@@ -397,6 +399,83 @@ describeIfDb("troca de plano agendada (C4b-1)", () => {
     expect((await sub(b.biz)).pending_plan).toBe("essencial");
     expect((await pay(b, `pay_${b.k}_1`, `evt_c4b_fix3_${b.k}`)).result).toBe("applied");
     expect(await change(res.changeId)).toMatchObject({ status: "applied", sync_state: "pending" });
+  });
+
+  it("guard da reversão: cobrança do ciclo vigente paga com o novo valor impede a confirmação", async () => {
+    const b = await activeBusiness("profissional");
+    const s = await svc();
+    const res = await s.request(b.biz, "essencial");
+    if (res.status !== "scheduled") throw new Error("pedido não criado");
+    const orig = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.origin === ASAAS_ORIGIN && init?.method === "PUT") {
+        const c = charge(`pay_${b.k}_0`); // ciclo vigente (vencimento = início do período)
+        c.value = 29.9;
+        c.status = "RECEIVED";
+      }
+      return orig(input, init);
+    }) as typeof fetch;
+    try {
+      expect(await s.revert(b.biz, res.changeId)).toMatchObject({ status: "reverting", sync: "pending" });
+    } finally {
+      globalThis.fetch = orig;
+    }
+    expect((await ops(res.changeId)).at(-1)).toMatchObject({ kind: "revert", outcome: "mismatch" });
+    expect((await sub(b.biz)).pending_plan).toBe("essencial");
+  });
+
+  it("guard da reversão: cobrança vencida (atualizada para o novo valor) paga durante a reversão impede a confirmação", async () => {
+    const b = await activeBusiness("profissional");
+    charge(`pay_${b.k}_0`).status = "OVERDUE"; // ciclo vigente ainda não pago: o PUT da troca atualiza para o novo valor
+    const s = await svc();
+    const res = await s.request(b.biz, "essencial");
+    if (res.status !== "scheduled") throw new Error("pedido não criado");
+    expect(charge(`pay_${b.k}_0`).value).toBe(29.9);
+    const orig = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.origin === ASAAS_ORIGIN && init?.method === "PUT") charge(`pay_${b.k}_0`).status = "RECEIVED"; // paga antes do PUT
+      return orig(input, init);
+    }) as typeof fetch;
+    try {
+      expect(await s.revert(b.biz, res.changeId)).toMatchObject({ status: "reverting", sync: "pending" });
+    } finally {
+      globalThis.fetch = orig;
+    }
+    expect(charge(`pay_${b.k}_0`).value).toBe(29.9);
+    expect((await ops(res.changeId)).at(-1)).toMatchObject({ kind: "revert", outcome: "mismatch" });
+    expect((await sub(b.biz)).pending_plan).toBe("essencial");
+  });
+
+  it("guard da reversão: pagamento histórico (ciclo anterior) com o novo valor não bloqueia; reversão confirmada", async () => {
+    const b = await activeBusiness("profissional");
+    // cliente já esteve no Essencial: cobrança de dois ciclos atrás paga com 29,90
+    asaas.charges.push({ id: `pay_${b.k}_hist`, subscription: b.subId, customer: b.cus, value: 29.9, dueDate: spDate(-10, -2), status: "RECEIVED" });
+    const s = await svc();
+    const res = await s.request(b.biz, "essencial");
+    if (res.status !== "scheduled") throw new Error("pedido não criado");
+    expect(await s.revert(b.biz, res.changeId)).toMatchObject({ status: "reverting", sync: "done" });
+    expect((await change(res.changeId)).status).toBe("reverted");
+    expect((await sub(b.biz)).pending_plan).toBeNull();
+    expect(charge(`pay_${b.k}_hist`).value).toBe(29.9); // histórico pago não é alterado
+  });
+
+  it("quarentena: aplicado após reversão incerta só ressincroniza 1 hora depois, sem efeito financeiro", async () => {
+    const b = await activeBusiness("profissional");
+    const s = await svc();
+    const res = await s.request(b.biz, "essencial");
+    if (res.status !== "scheduled") throw new Error("pedido não criado");
+    asaas.putFault = "fail";
+    expect(await s.revert(b.biz, res.changeId)).toMatchObject({ status: "reverting", sync: "pending" }); // revert/uncertain
+    expect((await pay(b, `pay_${b.k}_1`, `evt_c4b_q_${b.k}`)).result).toBe("applied");
+    const puts = asaas.puts.length;
+    expect(await s.sync(res.changeId)).toEqual({ sync: "quarantine" });
+    expect(asaas.puts.length).toBe(puts);
+    expect(await change(res.changeId)).toMatchObject({ status: "applied", sync_state: "pending" });
+    await sql("update subscription_plan_change_ops set created_at = now() - interval '61 minutes' where change_id = $1 and kind = 'revert'", [res.changeId]);
+    expect(await s.sync(res.changeId)).toEqual({ sync: "done" });
+    expect(await change(res.changeId)).toMatchObject({ status: "applied", sync_state: "done" });
   });
 
   it("cartão bloqueado enquanto a tokenização não for validada: nenhum pedido, nenhum PUT", async () => {
