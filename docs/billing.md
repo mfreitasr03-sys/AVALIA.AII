@@ -106,8 +106,14 @@ no banco (`duplicate`, `ignored_stale`).
 `toEventMetadata` (só metadados) e chama `processPendingBillingEvents` (`lib/billing/process-events.ts`), que
 trabalha só com os metadados gravados — qualquer evento pendente pode ser retomado (C3d).
 
-- Ciclo da assinatura: início = `originalDueDate` (ou `dueDate`) desta cobrança; fim = menor vencimento de outra
-  cobrança já gerada e não removida da assinatura (`listSubscriptionCharges`). Sem ela, o evento fica pendente.
+- Ciclo da assinatura:
+  - pagamento **já registrado** em `payments`: usa o ciclo gravado (`period_start`/`period_end`, convertidos para data
+    de `America/Sao_Paulo`), sem consultar o Asaas — estorno, vencido e removido são aplicados mesmo com a assinatura
+    removida ou a listagem vazia/404; o ciclo de um pagamento nunca muda;
+  - pagamento **novo**: início = `originalDueDate` (ou `dueDate`) desta cobrança; fim = menor vencimento de outra
+    cobrança já gerada e não removida da assinatura (`listSubscriptionCharges`). Sem ela, o evento fica pendente.
+- `externalReference` só é guardado nos formatos gerados pelo produto (uuid ou `pack:<business_id>:<id da compra>`);
+  qualquer outro valor (texto livre, CPF, telefone, formatos incompletos) vira `null`.
 - `dateCreated` do Asaas (sem fuso) é convertido explicitamente como hora de `America/Sao_Paulo`
   (`saoPauloLocalToIso`); formato inválido → `null` (o banco usa o horário do processamento).
 - Resultados: `applied` / `duplicate` / `ignored_stale` / `reconcile_*` / `rejected_*` (de `apply_payment_event` ou

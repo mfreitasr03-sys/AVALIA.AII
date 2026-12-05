@@ -97,7 +97,7 @@ async function decide(admin: AdminClient, provider: () => BillingProvider, event
 
   let cycle: { due: string; next: string } | null = null;
   if (target.kind === "subscription") {
-    const resolved = await resolveCycle(provider, meta);
+    const resolved = await resolveCycle(admin, provider, meta);
     if ("fail" in resolved) return resolved;
     cycle = resolved;
   }
@@ -160,11 +160,36 @@ async function resolveTarget(admin: AdminClient, meta: AsaasEventMetadata): Prom
   return { kind: "pack", businessId, plan: pack.plan, credits: pack.credits };
 }
 
+/** Data civil (YYYY-MM-DD) de um instante em America/Sao_Paulo. */
+const SP_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" });
+export function saoPauloDate(instant: string | Date): string {
+  return SP_DATE.format(typeof instant === "string" ? new Date(instant) : instant);
+}
+
 /**
- * Ciclo pelas datas reais: início = vencimento original (ou atual) desta cobrança; fim = vencimento da
- * próxima cobrança já gerada da assinatura. Sem a próxima, o evento fica pendente (nunca presume data).
+ * Ciclo pelas datas reais.
+ * - Pagamento JÁ REGISTRADO: usa o ciclo gravado em payments (period_start/period_end, meia-noite de
+ *   America/Sao_Paulo) — nunca redetermina pelo Asaas. Assim estorno, vencido e removido são aplicados mesmo
+ *   se a assinatura foi removida ou a listagem não devolve mais a próxima cobrança (ou responde 404).
+ * - Pagamento NOVO: início = vencimento original (ou atual) desta cobrança; fim = vencimento da próxima
+ *   cobrança já gerada da assinatura. Sem a próxima, o evento fica pendente (nunca presume data).
  */
-async function resolveCycle(provider: () => BillingProvider, meta: AsaasEventMetadata): Promise<{ due: string; next: string } | { fail: string }> {
+async function resolveCycle(
+  admin: AdminClient,
+  provider: () => BillingProvider,
+  meta: AsaasEventMetadata,
+): Promise<{ due: string; next: string } | { fail: string }> {
+  const { data: existing, error } = await admin
+    .from("payments")
+    .select("period_start, period_end")
+    .eq("provider", BILLING_PROVIDER)
+    .eq("provider_payment_id", meta.payment_id)
+    .maybeSingle();
+  if (error) return { fail: `payments: ${error.code ?? "erro"}` };
+  if (existing?.period_start && existing.period_end) {
+    return { due: saoPauloDate(existing.period_start), next: saoPauloDate(existing.period_end) };
+  }
+
   const due = meta.original_due_date ?? meta.due_date;
   let charges;
   try {

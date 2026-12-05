@@ -5,6 +5,7 @@ import {
   packForAmount,
   parseEventMetadata,
   planForSubscriptionAmount,
+  safeExternalReference,
   saoPauloLocalToIso,
   toEventMetadata,
 } from "@/lib/billing/asaas-webhook";
@@ -61,7 +62,9 @@ describe("toEventMetadata", () => {
   });
 
   it("externalReference só no formato de referência; texto livre e data inválida viram null", () => {
-    expect(toEventMetadata(event("PAYMENT_RECEIVED", { externalReference: "pack:abc:1" }))?.external_reference).toBe("pack:abc:1");
+    const pack = "pack:8d7f6c1e-2b3a-4c5d-9e0f-1a2b3c4d5e6f:compra_1";
+    expect(toEventMetadata(event("PAYMENT_RECEIVED", { externalReference: pack }))?.external_reference).toBe(pack);
+    expect(toEventMetadata(event("PAYMENT_RECEIVED", { externalReference: "pack:abc:1" }))?.external_reference).toBeNull();
     expect(toEventMetadata(event("PAYMENT_RECEIVED", { externalReference: "Ana Souza 123.456.789-09" }))?.external_reference).toBeNull();
     expect(toEventMetadata(event("PAYMENT_RECEIVED", {}, { dateCreated: "ontem" }))?.occurred_at).toBeNull();
   });
@@ -104,3 +107,36 @@ describe("catálogo e referências", () => {
     }
   });
 });
+
+describe("safeExternalReference: só formatos gerados pelo produto", () => {
+  const biz = "8d7f6c1e-2b3a-4c5d-9e0f-1a2b3c4d5e6f";
+  it("aceita uuid (assinatura) e pack:<uuid do negócio>:<id da compra>", () => {
+    expect(safeExternalReference(biz)).toBe(biz);
+    expect(safeExternalReference(`pack:${biz}:compra_1`)).toBe(`pack:${biz}:compra_1`);
+    expect(safeExternalReference(`pack:${biz}:${"a".repeat(64)}`)).toBe(`pack:${biz}:${"a".repeat(64)}`);
+  });
+
+  it.each([
+    ["texto livre", "Salão da Ana - pedido 12"],
+    ["CPF", "12345678909"],
+    ["CPF formatado", "123.456.789-09"],
+    ["telefone", "5521999991234"],
+    ["e-mail", "ana@salao.test"],
+    ["pack sem compra", `pack:${biz}`],
+    ["pack sem uuid", "pack:abc:1"],
+    ["pack com uuid maiúsculo", `pack:${biz.toUpperCase()}:1`],
+    ["pack com espaço", `pack:${biz}:x y`],
+    ["pack com id longo", `pack:${biz}:${"a".repeat(65)}`],
+    ["uuid incompleto", biz.slice(0, 30)],
+    ["uuid com sufixo", `${biz}:extra`],
+    ["prefixo desconhecido", `sub:${biz}`],
+    ["vazio", ""],
+  ])("%s → null", (_label, value) => {
+    expect(safeExternalReference(value)).toBeNull();
+  });
+
+  it("null continua null", () => {
+    expect(safeExternalReference(null)).toBeNull();
+  });
+});
+

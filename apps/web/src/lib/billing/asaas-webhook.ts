@@ -9,8 +9,16 @@ import type { NormalizedAsaasEvent } from "./asaas-events";
 // Registro mínimo em webhook_events.payload
 // ---------------------------------------------------------------------------
 
-/** Só referências no formato que o próprio Anota.Ai gera (ids, uuids): texto livre não é guardado. */
-const SAFE_REFERENCE = /^[A-Za-z0-9:_-]{1,120}$/;
+/**
+ * Só referências nos formatos que o próprio Anota.Ai gera: uuid (assinatura) ou pack:<business_id>:<compra>.
+ * Qualquer outro valor (texto livre, CPF, telefone, formatos incompletos) é guardado como null.
+ */
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const PACK_REFERENCE = new RegExp(`^pack:(${UUID}):[A-Za-z0-9_-]{1,64}$`);
+const UUID_REFERENCE = new RegExp(`^${UUID}$`);
+export function safeExternalReference(reference: string | null): string | null {
+  return reference && (UUID_REFERENCE.test(reference) || PACK_REFERENCE.test(reference)) ? reference : null;
+}
 
 const metadataSchema = z.object({
   kind: z.enum(["financial", "reconcile", "dispute"]),
@@ -47,7 +55,7 @@ export function toEventMetadata(event: NormalizedAsaasEvent): AsaasEventMetadata
     amount_cents: c.amountCents,
     due_date: c.dueDate,
     original_due_date: c.originalDueDate,
-    external_reference: c.externalReference && SAFE_REFERENCE.test(c.externalReference) ? c.externalReference : null,
+    external_reference: safeExternalReference(c.externalReference),
     occurred_at: event.occurredAt && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(event.occurredAt) ? event.occurredAt : null,
   };
 }
@@ -108,7 +116,6 @@ export function packForAmount(amountCents: number): { plan: Plan; credits: numbe
 }
 
 /** Pacote: externalReference "pack:<business_id uuid>:<id da compra>" (convenção a ser usada pela C4). */
-const PACK_REFERENCE = /^pack:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):[A-Za-z0-9_-]{1,64}$/;
 export function businessFromPackReference(reference: string | null): string | null {
   return reference?.match(PACK_REFERENCE)?.[1] ?? null;
 }

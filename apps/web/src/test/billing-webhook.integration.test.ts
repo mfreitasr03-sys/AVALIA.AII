@@ -26,6 +26,8 @@ const faults = { failApply: 0 };
 /** Cobranças já geradas por assinatura, como o Asaas devolveria em GET /subscriptions/{id}/payments. */
 const asaasCharges: Record<string, { id: string; dueDate: string }[]> = {};
 const asaasCalls: string[] = [];
+/** Assinaturas que o Asaas responde com 404 (ex.: removidas). */
+const asaasMissing = new Set<string>();
 
 async function sql<T extends Record<string, unknown> = Record<string, unknown>>(text: string, values: unknown[] = []) {
   return (await pool.query<T>(text, values)).rows;
@@ -117,7 +119,7 @@ describeIfDb("webhook Asaas: rota → fila → apply_payment_event", () => {
       if (url.origin === ASAAS_ORIGIN) {
         asaasCalls.push(url.pathname);
         const match = url.pathname.match(/^\/v3\/subscriptions\/([^/]+)\/payments$/);
-        if (!match) return new Response("not found", { status: 404 });
+        if (!match || asaasMissing.has(match[1]!)) return new Response("Not found", { status: 404 });
         const charges = (asaasCharges[match[1]!] ?? []).map((c) => ({
           object: "payment",
           id: c.id,
@@ -365,5 +367,66 @@ describeIfDb("webhook Asaas: rota → fila → apply_payment_event", () => {
     expect(await sql("select finish_billing_event((select id from webhook_events where external_id = 'evt_PK4'), $1, 'applied') as ok", [other!.lock_token])).toEqual([
       { ok: true },
     ]);
+  });
+
+  // ---------------------------------------------------------------- ciclo de pagamento já registrado
+  const grantsOf = (paymentId: string) =>
+    count("select 1 from credit_grants g join payments p on p.id = g.payment_id where p.provider_payment_id = $1", [paymentId]);
+  async function cycleOf(paymentId: string) {
+    const [row] = await sql<{ start: string; end: string; status: string }>(
+      `select to_char(period_start at time zone 'America/Sao_Paulo', 'YYYY-MM-DD') as start,
+              to_char(period_end at time zone 'America/Sao_Paulo', 'YYYY-MM-DD') as end, status::text as status
+         from payments where provider_payment_id = $1`,
+      [paymentId],
+    );
+    return row;
+  }
+
+  it("pagamento já registrado: estorno aplicado com a listagem vazia (usa o ciclo gravado, sem consultar o Asaas)", async () => {
+    expect(await cycleOf("pay_W1")).toEqual({ start: D1, end: D2, status: "paid" });
+    asaasCharges.sub_W1 = []; // assinatura removida: o Asaas não lista mais as cobranças
+    const callsBefore = asaasCalls.length;
+    const res = await webhook(asaasBody("evt_W1_refund", "PAYMENT_REFUNDED", { id: "pay_W1", subscription: "sub_W1", dueDate: D1, originalDueDate: D1 }));
+    expect(res.body).toMatchObject({ processed: true, result: "applied" });
+    expect(asaasCalls.length).toBe(callsBefore);
+    expect(await cycleOf("pay_W1")).toEqual({ start: D1, end: D2, status: "refunded" });
+    const [revoke] = await sql<{ n: number }>(
+      `select count(*)::int as n from credit_ledger l join credit_grants g on g.id = l.grant_id join payments p on p.id = g.payment_id
+        where p.provider_payment_id = 'pay_W1' and l.entry_type = 'revoke'`,
+    );
+    expect(revoke!.n).toBe(1);
+    expect(await grantsOf("pay_W1")).toBe(1);
+  });
+
+  it("pagamento já registrado: estorno aplicado com a listagem respondendo 404", async () => {
+    asaasMissing.add("sub_W1");
+    expect(await cycleOf("pay_W2")).toMatchObject({ status: "paid" });
+    const res = await webhook(asaasBody("evt_W2_refund", "PAYMENT_REFUNDED", { id: "pay_W2", subscription: "sub_W1", dueDate: D2, originalDueDate: D2 }));
+    expect(res.body).toMatchObject({ processed: true, result: "applied" });
+    expect(await cycleOf("pay_W2")).toMatchObject({ status: "refunded" });
+    expect(await grantsOf("pay_W2")).toBe(1);
+  });
+
+  it("ciclo preservado: evento com vencimento diferente para pagamento existente usa o ciclo gravado (não muda nem é rejeitado)", async () => {
+    const before = await cycleOf("pay_W2");
+    const shifted = spDate(-1, 1); // vencimento "remarcado" no corpo do evento
+    const res = await webhook(asaasBody("evt_W2_refund_again", "PAYMENT_REFUNDED", { id: "pay_W2", subscription: "sub_W1", dueDate: shifted, originalDueDate: shifted }));
+    expect(res.body).toMatchObject({ processed: true, result: "duplicate" });
+    expect(await cycleOf("pay_W2")).toEqual(before);
+  });
+
+  it("pagamento novo continua dependendo da consulta ao Asaas (404 → pendente, sem pagamento nem crédito)", async () => {
+    const callsBefore = asaasCalls.length;
+    const res = await webhook(asaasBody("evt_W5_received", "PAYMENT_RECEIVED", { id: "pay_W5", subscription: "sub_W1", dueDate: spDate(-3, 4), originalDueDate: spDate(-3, 4) }));
+    expect(res.body).toMatchObject({ processed: false });
+    expect(asaasCalls.length).toBe(callsBefore + 1);
+    expect((await eventRow("evt_W5_received"))!.error).toMatch(/listSubscriptionCharges: not_found \(HTTP 404\)/);
+    expect(await count("select 1 from payments where provider_payment_id = 'pay_W5'")).toBe(0);
+    asaasMissing.delete("sub_W1");
+  });
+
+  it("nenhum cenário gerou crédito duplicado", async () => {
+    expect(await count("select payment_id from credit_grants where payment_id is not null group by payment_id having count(*) > 1")).toBe(0);
+    expect(await count("select business_id, period_start from credit_grants where source = 'plan_cycle' group by 1, 2 having count(*) > 1")).toBe(0);
   });
 });
