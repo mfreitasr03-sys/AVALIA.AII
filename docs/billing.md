@@ -26,6 +26,7 @@ Valores em centavos; datas `YYYY-MM-DD`; retornos normalizados, sem dados pessoa
 | `updateSubscription` (valor, descrição, `updatePendingCharges`) | `PUT /subscriptions/{id}` (`updatePendingPayments`) |
 | `cancelSubscription` | `DELETE /subscriptions/{id}` |
 | `createCharge`, `getCharge`, `findChargeByExternalReference` | `POST /payments`, `GET /payments/{id}`, `GET /payments?externalReference=` |
+| `listSubscriptionCharges(subscriptionId, { status? })` | `GET /subscriptions/{id}/payments` (paginado; ordenado por vencimento) |
 
 ### Ressalvas da documentação do Asaas (pré-requisitos da etapa C4)
 
@@ -69,3 +70,32 @@ timeout como inconclusivo, consultar antes de repetir e manter o mesmo `external
 - a consulta e a criação não são atômicas no Asaas: duas criações concorrentes com o mesmo `externalReference`
   podem gerar duplicidade. As próximas etapas devem serializar a operação no banco (ex.: registro interno único
   por operação antes de chamar o provedor).
+
+## Cobranças de uma assinatura (`listSubscriptionCharges`)
+
+- Retorna só cobranças **já geradas** (inclui removidas, com `deleted = true`), ordenadas por vencimento. A próxima
+  cobrança da recorrência pode ainda não existir: o chamador nunca deve presumir uma data.
+- Paginação: segue `hasMore` com `offset`/`limit` (`limit` 100, até 10 páginas); o próximo `offset` é o atual + itens recebidos (não presume páginas cheias). A documentação do endpoint não lista
+  `offset`/`limit` na requisição; o cliente usa a convenção das demais listagens do Asaas — **confirmar no sandbox**.
+- Só leitura: falhas são `unavailable`/`auth`/`not_found`, nunca `uncertain`.
+
+## Normalização de eventos (`lib/billing/asaas-events.ts`)
+
+`normalizeAsaasEvent(body)` — função pura: valida o corpo do webhook e devolve um evento neutro, **sem dados pessoais**
+(só ids, valor em centavos, datas e forma de pagamento). Não decide efeitos sobre créditos: isso é `apply_payment_event`.
+
+| Evento Asaas | Resultado |
+| --- | --- |
+| `PAYMENT_CONFIRMED` | cartão: `financial/confirmed`; Pix e boleto: `recorded` (sem efeito); outras formas: `reconcile/unsupported_method` |
+| `PAYMENT_RECEIVED` | cartão, Pix e boleto: `financial/confirmed` (no cartão, o banco deduplica pelo id do pagamento); outras formas: `reconcile/unsupported_method` |
+| `PAYMENT_OVERDUE` / `PAYMENT_REFUNDED` / `PAYMENT_DELETED` | `financial/overdue` / `refunded` / `canceled` |
+| `PAYMENT_PARTIALLY_REFUNDED`, `PAYMENT_REFUND_IN_PROGRESS`, `PAYMENT_RESTORED`, `PAYMENT_RECEIVED_IN_CASH_UNDONE` | `reconcile` (sem efeito automático) |
+| `PAYMENT_CHARGEBACK_REQUESTED`, `PAYMENT_CHARGEBACK_DISPUTE`, `PAYMENT_AWAITING_CHARGEBACK_REVERSAL` | `dispute` (`requested` / `in_dispute` / `awaiting_reversal`), sem efeito nesta etapa |
+| eventos conhecidos sem efeito (criação, visualização, split, risco etc.) | `ignored/irrelevant` |
+| qualquer outro | `ignored/unknown` |
+
+Mapas de status e forma de pagamento só aceitam chaves próprias (`ownValue` / `Object.hasOwn`): valores como `constructor` ou `__proto__` viram `unknown`/`any`/`other`, nunca funções ou objetos.
+
+Eventos relevantes exigem `payment.id`, `customer`, `billingType`, `value` (> 0) e `dueDate`; sem eles, o resultado é
+`{ ok: false, issues }` com só os caminhos dos campos (nunca os valores recebidos). Ordem e duplicidade são resolvidas
+no banco (`duplicate`, `ignored_stale`).

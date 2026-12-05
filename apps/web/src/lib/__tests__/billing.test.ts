@@ -173,6 +173,118 @@ describe("Asaas: requisições e autenticação", () => {
   });
 });
 
+describe("Asaas: listSubscriptionCharges (GET /subscriptions/{id}/payments)", () => {
+  const page = (data: unknown[], hasMore = false, offset = 0) => json({ object: "list", hasMore, totalCount: data.length, limit: 100, offset, data });
+
+  it("lista vazia: a próxima cobrança pode ainda não existir", async () => {
+    const f = mockFetch(page([]));
+    expect(await provider(f.fn).listSubscriptionCharges("sub_123")).toEqual([]);
+    expect(f.calls[0]!.url).toBe("https://api-sandbox.asaas.com/v3/subscriptions/sub_123/payments?offset=0&limit=100");
+    expect(f.calls[0]!.init.method).toBe("GET");
+    expect(f.calls[0]!.init.headers).toMatchObject({ access_token: KEY, "User-Agent": "Anota.Ai/1.0" });
+  });
+
+  it("uma cobrança, normalizada com a assinatura", async () => {
+    const f = mockFetch(page([{ ...chargeDto, subscription: "sub_123", status: "RECEIVED", value: 29.9, billingType: "CREDIT_CARD" }]));
+    expect(await provider(f.fn).listSubscriptionCharges("sub_123")).toEqual([
+      {
+        id: "pay_1",
+        customerId: "cus_1",
+        subscriptionId: "sub_123",
+        status: "received",
+        amountCents: 2990,
+        dueDate: "2026-12-06",
+        method: "card",
+        checkoutUrl: "https://sandbox.asaas.com/i/abc",
+        externalReference: "pack-1",
+        deleted: false,
+      },
+    ]);
+  });
+
+  it("várias páginas: segue hasMore com offset e devolve ordenado por vencimento", async () => {
+    const f = mockFetch(
+      page([{ ...chargeDto, id: "pay_b", dueDate: "2027-02-28" }], true, 0),
+      page([{ ...chargeDto, id: "pay_a", dueDate: "2027-01-31" }, { ...chargeDto, id: "pay_c", dueDate: "2027-03-31", deleted: true }], false, 100),
+    );
+    const charges = await provider(f.fn).listSubscriptionCharges("sub_123");
+    expect(charges.map((c) => [c.id, c.dueDate, c.deleted])).toEqual([
+      ["pay_a", "2027-01-31", false],
+      ["pay_b", "2027-02-28", false],
+      ["pay_c", "2027-03-31", true],
+    ]);
+    // 1ª página trouxe 1 item: o próximo offset é 0 + 1
+    expect(f.calls.map((c) => new URL(c.url).searchParams.get("offset"))).toEqual(["0", "1"]);
+  });
+
+  it("página com menos itens que o limit: próximo offset = offset + itens recebidos (nada é pulado)", async () => {
+    const ten = Array.from({ length: 10 }, (_, i) => ({ ...chargeDto, id: `pay_${String(i).padStart(2, "0")}`, dueDate: "2027-01-31" }));
+    const f = mockFetch(page(ten, true, 0), page([{ ...chargeDto, id: "pay_10", dueDate: "2027-02-28" }], true, 10), page([{ ...chargeDto, id: "pay_11", dueDate: "2027-03-31" }], false, 11));
+    const charges = await provider(f.fn).listSubscriptionCharges("sub_123");
+    expect(f.calls.map((c) => new URL(c.url).searchParams.get("offset"))).toEqual(["0", "10", "11"]);
+    expect(f.calls.every((c) => new URL(c.url).searchParams.get("limit") === "100")).toBe(true);
+    expect(charges).toHaveLength(12);
+  });
+
+  it.each(["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf"])(
+    "status e billingType %s não viram função/objeto (status 'unknown', forma 'any')",
+    async (value) => {
+      const f = mockFetch(page([{ ...chargeDto, status: value, billingType: value }]), json({ ...chargeDto, status: value, billingType: value }), json({ ...subscriptionDto, billingType: value }));
+      const p = provider(f.fn);
+      const [listed] = await p.listSubscriptionCharges("sub_123");
+      const single = await p.getCharge("pay_1");
+      const subscription = await p.getSubscription("sub_123");
+      for (const charge of [listed!, single]) {
+        expect(typeof charge.status).toBe("string");
+        expect(typeof charge.method).toBe("string");
+        expect(charge).toMatchObject({ status: "unknown", method: "any" });
+      }
+      expect(subscription.method).toBe("any");
+    },
+  );
+
+  it("filtro de status e status sem correspondência no Asaas", async () => {
+    const f = mockFetch(page([]));
+    const p = provider(f.fn);
+    await p.listSubscriptionCharges("sub_123", { status: "pending" });
+    expect(new URL(f.calls[0]!.url).searchParams.get("status")).toBe("PENDING");
+    expect(await errorOf(p.listSubscriptionCharges("sub_123", { status: "chargeback" }))).toMatchObject({ kind: "rejected" });
+    expect(f.count()).toBe(1);
+  });
+
+  it("paginação inconsistente e limite de páginas: indisponível, sem laço infinito", async () => {
+    const stuck = mockFetch(page([], true));
+    expect(await errorOf(provider(stuck.fn).listSubscriptionCharges("sub_123"))).toMatchObject({ kind: "unavailable" });
+    expect(stuck.count()).toBe(1);
+    const endless = mockFetch(...Array.from({ length: 10 }, (_, i) => page([{ ...chargeDto, id: `pay_${i}` }], true, i * 100)));
+    expect(await errorOf(provider(endless.fn).listSubscriptionCharges("sub_123"))).toMatchObject({ kind: "unavailable" });
+    expect(endless.count()).toBe(10);
+  });
+
+  it("autenticação, timeout, indisponibilidade e resposta ilegível: erros de leitura (nunca incertos)", async () => {
+    const timeout = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    const f = mockFetch(
+      json({ errors: [{ code: "invalid_access_token", description: "x" }] }, 401),
+      timeout,
+      new Response("erro", { status: 503 }),
+      new Response("<html>", { status: 200 }),
+      new Response("Not found", { status: 404 }),
+    );
+    const p = provider(f.fn);
+    expect(await errorOf(p.listSubscriptionCharges("sub_123"))).toMatchObject({ kind: "auth", uncertain: false });
+    expect(await errorOf(p.listSubscriptionCharges("sub_123"))).toMatchObject({ kind: "unavailable", uncertain: false, message: "Tempo esgotado ao chamar o Asaas." });
+    expect(await errorOf(p.listSubscriptionCharges("sub_123"))).toMatchObject({ kind: "unavailable", httpStatus: 503 });
+    expect(await errorOf(p.listSubscriptionCharges("sub_123"))).toMatchObject({ kind: "unavailable" });
+    expect(await errorOf(p.listSubscriptionCharges("sub_123"))).toMatchObject({ kind: "not_found" });
+  });
+
+  it("id de assinatura inválido é recusado sem chamar o Asaas", async () => {
+    const f = mockFetch();
+    expect(await errorOf(provider(f.fn).listSubscriptionCharges("../payments"))).toMatchObject({ kind: "rejected" });
+    expect(f.count()).toBe(0);
+  });
+});
+
 describe("Asaas: erros — recusa confirmada x resultado incerto", () => {
   it("4xx com códigos do provedor: recusa confirmada", async () => {
     const f = mockFetch(json({ errors: [{ code: "invalid_customer", description: `Cliente ${DOC} inválido` }] }, 400));
