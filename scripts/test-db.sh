@@ -81,3 +81,42 @@ else
   echo "FALHA: a mesma mensagem foi reservada duas vezes"
   exit 1
 fi
+
+# ---------------------------------------------------------------------------
+# Corrida no crédito: reservas simultâneas (mesma mensagem; mensagens diferentes pelo último crédito)
+# ---------------------------------------------------------------------------
+echo "== corrida no crédito"
+$PSQL <<'SQL' >/dev/null
+insert into auth.users values ('00000000-0000-0000-0000-0000000000c2', '{"business_name":"Corrida Credito"}');
+insert into customers (business_id, name, phone_e164, consent_at, consent_source)
+  select id, 'Cliente', '+5521911113333', now(), 'manual' from businesses where name = 'Corrida Credito';
+insert into appointments (business_id, customer_id, served_at)
+  select c.business_id, c.id, now() from customers c join businesses b on b.id = c.business_id, generate_series(1, 4)
+   where b.name = 'Corrida Credito';
+insert into messages (business_id, appointment_id, customer_id, scheduled_for, token)
+  select a.business_id, a.id, a.customer_id, now(), 'CRDRACE' || row_number() over ()
+    from appointments a join businesses b on b.id = a.business_id where b.name = 'Corrida Credito';
+-- deixa 2 créditos no trial (10 - 8)
+insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id)
+  select g.business_id, g.id, 'consume', -8, (select id from messages where token = 'CRDRACE1')
+    from credit_grants g join businesses b on b.id = g.business_id where b.name = 'Corrida Credito';
+SQL
+mid() { $PSQL -c "select id from messages where token = 'CRDRACE$1'"; }
+left_credits() { $PSQL -c "select remaining from credit_grants g join businesses b on b.id = g.business_id where b.name = 'Corrida Credito'"; }
+race() { # $1 e $2: mensagens; a sessão 1 segura a transação por 2 s
+  $PSQL -c "begin; select reserve_credit('$1'); select pg_sleep(2); commit;" | head -1 > "$DATA/r1.out" &
+  local pid=$!
+  sleep 0.7
+  R2=$($PSQL -c "select reserve_credit('$2')")
+  wait $pid
+  R1=$(cat "$DATA/r1.out")
+}
+
+M2=$(mid 2); race "$M2" "$M2"; LEFT=$(left_credits)
+echo "mesma mensagem: $R1 / $R2 | saldo: $LEFT"
+if [ "$R1" != "reserved" ] || [ "$R2" != "already_reserved" ] || [ "$LEFT" != "1" ]; then echo "FALHA: reserva duplicada da mesma mensagem"; exit 1; fi
+
+race "$(mid 3)" "$(mid 4)"; LEFT=$(left_credits)
+echo "último crédito: $R1 / $R2 | saldo: $LEFT"
+if [ "$R1" != "reserved" ] || [ "$R2" != "no_credit" ] || [ "$LEFT" != "0" ]; then echo "FALHA: último crédito reservado duas vezes"; exit 1; fi
+echo "OK: reservas concorrentes sem duplicidade nem saldo negativo"

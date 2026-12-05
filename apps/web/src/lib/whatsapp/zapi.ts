@@ -11,6 +11,8 @@ export class ZapiError extends Error {
     message: string,
     readonly kind: SendErrorKind,
     readonly httpStatus: number | null,
+    /** Sem resposta conclusiva: a mensagem pode ter sido aceita (rede, timeout, 5xx, resposta ilegível). */
+    readonly uncertain: boolean = false,
   ) {
     super(message);
     this.name = "ZapiError";
@@ -56,7 +58,7 @@ export function createZapiClient(credentials: ZapiCredentials, config: ZapiConfi
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      throw new ZapiError(`Falha de rede ao chamar a Z-API: ${message}`, "transient", null);
+      throw new ZapiError(`Falha de rede ao chamar a Z-API: ${message}`, "transient", null, true);
     }
 
     const text = await response.text();
@@ -65,12 +67,13 @@ export function createZapiClient(credentials: ZapiCredentials, config: ZapiConfi
         `Z-API respondeu ${response.status}: ${text.slice(0, 200)}`,
         classifyZapiError(response.status, text),
         response.status,
+        response.status >= 500,
       );
     }
     try {
       return JSON.parse(text) as T;
     } catch {
-      throw new ZapiError(`Resposta inválida da Z-API: ${text.slice(0, 200)}`, "transient", response.status);
+      throw new ZapiError(`Resposta inválida da Z-API: ${text.slice(0, 200)}`, "transient", response.status, true);
     }
   }
 
@@ -98,7 +101,7 @@ export function createZapiClient(credentials: ZapiCredentials, config: ZapiConfi
         message,
       });
       const messageId = data.messageId ?? data.id;
-      if (!messageId) throw new ZapiError("Z-API não devolveu o id da mensagem.", "transient", 200);
+      if (!messageId) throw new ZapiError("Z-API não devolveu o id da mensagem.", "transient", 200, true);
       return { messageId, zaapId: data.zaapId ?? null };
     },
 

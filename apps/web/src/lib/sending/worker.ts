@@ -6,7 +6,7 @@ import type { AdminClient } from "@/lib/supabase/admin";
 import { applyConnectionEvent, getConnection, zapiClientFor } from "@/lib/whatsapp/service";
 import { ZapiError } from "@/lib/whatsapp/zapi";
 import type { Database, MessageRow } from "@/types/database";
-import { afterSendFailure, decideMessage, type Decision } from "./decide";
+import { afterSendFailure, decideMessage, QUOTA_REASON, type Decision } from "./decide";
 import { buildShortLink, renderMessage, toZapiPhone } from "./render";
 import { startOfLocalDay } from "./schedule";
 
@@ -50,13 +50,13 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
     one(admin.from("businesses").select("*").eq("id", businessId).single()),
     one(admin.from("appointments").select("served_at").eq("id", message.appointment_id).single()),
     one(admin.from("customers").select("name, phone_e164, consent_at").eq("id", message.customer_id).single()),
-    admin.from("subscriptions").select("status").eq("business_id", businessId).maybeSingle().then((r) => r.data),
+    admin.from("subscriptions").select("status, trial_ends_at").eq("business_id", businessId).maybeSingle().then((r) => r.data),
     getConnection(admin, businessId),
     loadTemplate(admin, businessId, message.template_id),
   ]);
 
   const window = businessWindow(business);
-  const [optOut, recent, sentThisMonth, sentToday] = await Promise.all([
+  const [optOut, recent, sentThisMonth, sentToday, availableCredits] = await Promise.all([
     admin
       .from("opt_outs")
       .select("id")
@@ -85,6 +85,12 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
       .eq("is_test", false)
       .gte("sent_at", startOfLocalDay(now, business.timezone).toISOString())
       .then((r) => r.count ?? 0),
+    message.is_test
+      ? Promise.resolve(Number.MAX_SAFE_INTEGER) // teste do dono não consome crédito
+      : admin.rpc("available_credits", { p_business_id: businessId }).then((r) => {
+          if (r.error) throw new Error(`available_credits: ${r.error.code ?? r.error.message}`);
+          return r.data ?? 0;
+        }),
   ]);
 
   const decision: Decision = decideMessage({
@@ -94,6 +100,8 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
     optedOut: optOut !== null,
     sentRecentlyToSamePhone: recent.length > 0,
     subscriptionStatus: subscription?.status ?? null,
+    trialEndsAt: subscription?.trial_ends_at ? new Date(subscription.trial_ends_at) : null,
+    availableCredits,
     sentThisMonth,
     monthlyLimit: business.monthly_send_limit,
     sentToday,
@@ -139,6 +147,19 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
     return { messageId: message.id, result: "held", detail: "sem credenciais" };
   }
 
+  // RN-19: reserva atômica de 1 crédito imediatamente antes do envio (idempotente por mensagem).
+  const reservation = await reserveCredit(admin, message.id);
+  if (reservation === "ineligible" || reservation === "no_credit") {
+    const paused = reservation === "ineligible";
+    const reason = paused ? "Teste grátis encerrado ou assinatura inativa." : QUOTA_REASON;
+    await update(admin, message.id, {
+      status: paused ? "paused_billing" : "paused_quota",
+      failed_reason: reason,
+      scheduled_for: new Date(now.getTime() + HOLD_RECHECK_MS).toISOString(),
+    });
+    return { messageId: message.id, result: "held", detail: reason };
+  }
+
   const text = renderMessage(template.body, {
     customerName: customer.name,
     businessName: business.name,
@@ -150,8 +171,18 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
     sent = await client.sendText(toZapiPhone(customer.phone_e164), text);
   } catch (error) {
     const zapiError =
-      error instanceof ZapiError ? error : new ZapiError(error instanceof Error ? error.message : String(error), "transient", null);
-    const outcome = afterSendFailure(now, message.attempts, { kind: zapiError.kind, message: zapiError.message });
+      error instanceof ZapiError
+        ? error
+        : new ZapiError(error instanceof Error ? error.message : String(error), "transient", null, true);
+    const outcome = afterSendFailure(now, message.attempts, {
+      kind: zapiError.kind,
+      message: zapiError.message,
+      uncertain: zapiError.uncertain,
+    });
+
+    // Crédito só volta quando a Z-API recusou de forma confirmada. Resultado incerto mantém o consumo:
+    // a mensagem pode ter saído; "Disparar agora" reaproveita a mesma reserva, sem nova cobrança.
+    if (!zapiError.uncertain && reservation !== "test") await releaseCredit(admin, message.id);
 
     if (zapiError.kind === "auth") {
       await applyConnectionEvent(admin, connection, {
@@ -201,6 +232,22 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
     };
   }
   return { messageId: message.id, result: "sent", detail: sent.messageId };
+}
+
+async function reserveCredit(admin: AdminClient, messageId: string) {
+  const { data, error } = await admin.rpc("reserve_credit", { p_message_id: messageId });
+  if (error) throw new Error(`reserve_credit: ${error.code ?? error.message}`);
+  return data;
+}
+
+/** Devolve o crédito de um envio recusado. Nunca lança: se falhar, o consumo fica e a reserva é reaproveitada. */
+async function releaseCredit(admin: AdminClient, messageId: string): Promise<void> {
+  try {
+    const { error } = await admin.rpc("release_credit", { p_message_id: messageId });
+    if (error) console.error("[worker.releaseCredit]", messageId, error.code ?? error.message);
+  } catch (error) {
+    console.error("[worker.releaseCredit]", messageId, error instanceof Error ? error.message : error);
+  }
 }
 
 /** Intervalos entre tentativas de gravar o resultado de um envio já feito. */

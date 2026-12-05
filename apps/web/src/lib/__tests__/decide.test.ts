@@ -8,6 +8,8 @@ const base: DecisionInput = {
   optedOut: false,
   sentRecentlyToSamePhone: false,
   subscriptionStatus: "trialing",
+  trialEndsAt: new Date("2026-12-08T15:00:00Z"),
+  availableCredits: 5,
   sentThisMonth: 10,
   monthlyLimit: 500,
   sentToday: 3,
@@ -83,6 +85,27 @@ describe("decideMessage (ordem da spec §5)", () => {
   });
 });
 
+describe("créditos e trial (RN-19)", () => {
+  it("trial vencido segura em paused_billing, antes dos créditos", () => {
+    expect(decideMessage({ ...base, trialEndsAt: base.now, availableCredits: 0 })).toMatchObject({ kind: "hold", status: "paused_billing" });
+    expect(decideMessage({ ...base, trialEndsAt: null })).toMatchObject({ kind: "hold", status: "paused_billing" });
+  });
+
+  it("assinatura ativa não depende de trialEndsAt", () => {
+    expect(decideMessage({ ...base, subscriptionStatus: "active", trialEndsAt: new Date("2026-01-01T00:00:00Z") })).toEqual({ kind: "send" });
+  });
+
+  it("sem créditos segura em paused_quota (não descarta)", () => {
+    expect(decideMessage({ ...base, availableCredits: 0 })).toMatchObject({ kind: "hold", status: "paused_quota" });
+  });
+
+  it("proteções anteriores vêm antes dos créditos (consentimento, opt-out, 30 dias)", () => {
+    expect(decideMessage({ ...base, availableCredits: 0, hasConsent: false })).toMatchObject({ status: "skipped_no_consent" });
+    expect(decideMessage({ ...base, availableCredits: 0, optedOut: true })).toMatchObject({ status: "skipped_opt_out" });
+    expect(decideMessage({ ...base, availableCredits: 0, sentRecentlyToSamePhone: true })).toMatchObject({ status: "skipped_duplicate" });
+  });
+});
+
 describe("afterSendFailure (RN-13)", () => {
   const now = new Date("2026-12-04T15:00:00Z");
   const transient = { kind: "transient" as const, message: "timeout" };
@@ -92,6 +115,10 @@ describe("afterSendFailure (RN-13)", () => {
     expect(afterSendFailure(now, 1, transient)).toMatchObject({ kind: "retry", attempts: 2, at: new Date("2026-12-04T15:30:00Z") });
     expect(afterSendFailure(now, 2, transient)).toMatchObject({ kind: "retry", attempts: 3, at: new Date("2026-12-04T17:00:00Z") });
     expect(afterSendFailure(now, 3, transient)).toMatchObject({ kind: "fail", attempts: 4 });
+  });
+
+  it("resultado incerto não reenvia sozinho: falha com orientação", () => {
+    expect(afterSendFailure(now, 0, { ...transient, uncertain: true })).toMatchObject({ kind: "fail", attempts: 1, reason: expect.stringMatching(/incerto/) });
   });
 
   it("número inválido falha direto", () => {

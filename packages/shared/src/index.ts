@@ -84,6 +84,7 @@ export const MESSAGE_STATUSES = [
   "scheduled",
   "waiting_connection",
   "paused_billing",
+  "paused_quota",
   "sending",
   "sent",
   "failed",

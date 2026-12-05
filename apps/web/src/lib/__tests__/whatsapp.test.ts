@@ -86,6 +86,21 @@ describe("Z-API: cliente", () => {
     expect((error as ZapiError).kind).toBe("transient");
   });
 
+  it("envio: só a recusa respondida pela Z-API é confirmada; rede, 5xx e resposta ilegível são incertos", async () => {
+    const send = async (impl: () => Promise<Response>) =>
+      (await createZapiClient(creds, { baseUrl: "https://x", fetch: vi.fn(impl) })
+        .sendText("55", "x")
+        .catch((e: unknown) => e)) as ZapiError;
+    expect((await send(async () => { throw new TypeError("fetch failed"); })).uncertain).toBe(true);
+    expect((await send(async () => new Response("erro", { status: 502 }))).uncertain).toBe(true);
+    expect((await send(async () => new Response("<html>", { status: 200 }))).uncertain).toBe(true);
+    expect((await send(async () => new Response("{}", { status: 200 }))).uncertain).toBe(true); // sem id da mensagem
+    const refused = await send(async () => new Response('{"error":"phone invalid number"}', { status: 400 }));
+    expect(refused.uncertain).toBe(false);
+    expect(refused.kind).toBe("invalid_phone");
+    expect((await send(async () => new Response("rate limit", { status: 429 }))).uncertain).toBe(false);
+  });
+
   it("QR code sempre como data URI", async () => {
     const raw = vi.fn(async () => new Response(JSON.stringify({ value: "iVBORw0KGgo" })));
     await expect(createZapiClient(creds, { baseUrl: "https://x", fetch: raw }).getQrCodeImage()).resolves.toBe(

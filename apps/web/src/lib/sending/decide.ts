@@ -14,6 +14,10 @@ export type DecisionInput = {
   /** Já houve pedido enviado ao mesmo telefone neste negócio nos últimos 30 dias (RN-09). */
   sentRecentlyToSamePhone: boolean;
   subscriptionStatus: SubscriptionStatus | null;
+  /** Fim do teste grátis: trial vencido não envia, mesmo antes do job mudar o status. */
+  trialEndsAt: Date | null;
+  /** Créditos utilizáveis agora (RN-19). A reserva atômica no envio confirma. */
+  availableCredits: number;
   sentThisMonth: number;
   monthlyLimit: number;
   sentToday: number;
@@ -28,11 +32,13 @@ export type DecisionInput = {
 export type Decision =
   | { kind: "send" }
   | { kind: "skip"; status: Extract<MessageStatus, `skipped_${string}`>; reason: string }
-  | { kind: "hold"; status: "waiting_connection" | "paused_billing"; reason: string }
+  | { kind: "hold"; status: "waiting_connection" | "paused_billing" | "paused_quota"; reason: string }
   | { kind: "reschedule"; at: Date; reason: string }
   | { kind: "fail"; reason: string };
 
 const HOUR = 3_600_000;
+
+export const QUOTA_REASON = "Sem créditos disponíveis. Compre um pacote ou aguarde o próximo ciclo.";
 
 export function decideMessage(input: DecisionInput): Decision {
   if (!input.hasConsent) {
@@ -57,6 +63,12 @@ export function decideMessage(input: DecisionInput): Decision {
   }
   if (!input.subscriptionStatus || !SENDING_ALLOWED.includes(input.subscriptionStatus)) {
     return { kind: "hold", status: "paused_billing", reason: "Teste grátis encerrado ou assinatura inativa." };
+  }
+  if (input.subscriptionStatus === "trialing" && (!input.trialEndsAt || input.trialEndsAt.getTime() <= input.now.getTime())) {
+    return { kind: "hold", status: "paused_billing", reason: "Teste grátis encerrado ou assinatura inativa." };
+  }
+  if (input.availableCredits <= 0) {
+    return { kind: "hold", status: "paused_quota", reason: QUOTA_REASON };
   }
   if (input.sentThisMonth >= input.monthlyLimit) {
     return {
@@ -99,6 +111,15 @@ export function decideMessage(input: DecisionInput): Decision {
 
 export type SendErrorKind = "not_connected" | "auth" | "invalid_phone" | "transient";
 
+/**
+ * Resultado da chamada de envio:
+ * - confirmada (uncertain = false): a Z-API respondeu recusando; a mensagem NÃO foi aceita.
+ * - incerta (uncertain = true): sem resposta conclusiva (rede, timeout, 5xx, resposta ilegível);
+ *   a mensagem pode ter saído. Não reenvia sozinho nem devolve o crédito.
+ */
+export const UNCERTAIN_SEND_REASON =
+  'Resultado do envio incerto. Confira no WhatsApp e use "Disparar agora" se não chegou (sem nova cobrança).';
+
 export type FailureOutcome =
   | { kind: "retry"; at: Date; attempts: number; reason: string }
   | { kind: "fail"; attempts: number; reason: string }
@@ -108,9 +129,12 @@ export type FailureOutcome =
 export function afterSendFailure(
   now: Date,
   attemptsBefore: number,
-  error: { kind: SendErrorKind; message: string },
+  error: { kind: SendErrorKind; message: string; uncertain?: boolean },
 ): FailureOutcome {
   const attempts = attemptsBefore + 1;
+  if (error.uncertain) {
+    return { kind: "fail", attempts, reason: UNCERTAIN_SEND_REASON };
+  }
   if (error.kind === "not_connected" || error.kind === "auth") {
     return {
       kind: "hold",
