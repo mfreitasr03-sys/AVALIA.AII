@@ -138,3 +138,137 @@ chama `recoverBillingEvents` (`lib/billing/recover-events.ts`): lotes de 25 por 
     role): `select requeue_billing_event(<id>);` — zera tentativas e erro; a aplicação continua sendo do processador;
   - `reconciliation`: concluído com `reconcile_*`/`rejected_*`, sem efeito em créditos; conciliação humana
     (`resolved_at`). Nunca reprocessado.
+
+## Início da assinatura (C4a)
+
+`startSubscription(admin, provider, {businessId, plan, method, payer})` (`lib/billing/subscribe.ts`), sem tela:
+
+1. `begin_subscription_checkout` → linha `pending` em `billing_subscriptions` (nova ou a mesma da tentativa anterior),
+   vencimento da primeira cobrança (data America/Sao_Paulo do fim do trial, ou hoje se o trial acabou) e a **reserva de
+   execução** do checkout (token + prazo de 120 s). Outra execução com a reserva vigente recebe `in_progress` sem chamar o
+   Asaas: só um executor por vez faz busca → criação, então duas chamadas simultâneas não criam dois clientes nem duas
+   assinaturas. Vencido o prazo, a próxima tentativa assume com token novo (e volta a procurar antes de criar).
+2. Cliente: reaproveita `provider_customer_id`; senão procura por `externalReference = business_id`; senão cria.
+3. `link_billing_subscription` grava o cliente (o processador confere o cliente do evento).
+4. Assinatura: procura por `externalReference = id da linha`; senão cria (valor do catálogo `@anota/shared`).
+   Encontrada com outro cliente ou outro valor → `conflict` (conciliação manual).
+5. `link_billing_subscription` grava a assinatura em `subscriptions.provider_subscription_id`. Evento que chegue antes
+   fica pendente (sem vínculo) e é aplicado pelo job da C3d depois do vínculo; quem ativa é o pagamento confirmado.
+6. Link de pagamento da primeira cobrança (`checkout`) ou `awaiting_charge` se ainda não gerada.
+
+- Os vínculos exigem o token da reserva vigente (fencing): uma execução cuja reserva venceu e foi assumida recebe
+  `lost` e não grava nada. A reserva é liberada ao fim (`release_subscription_checkout`); se a liberação falhar, ela
+  vence pelo prazo. A ação que chama (C4b) precisa ter duração máxima menor que o prazo da reserva.
+- **Criação protegida por marcador persistente.** O Asaas não é idempotente por `externalReference`, a busca por ela
+  não tem garantia documentada de consistência imediata e uma chamada abortada pelo timeout do cliente (15 s por
+  requisição) pode ser concluída depois pelo Asaas. Por isso, antes de cada criação (cliente ou assinatura) o marcador
+  `customer_create_started_at` / `subscription_create_started_at` é gravado com o token (`mark_checkout_creation`):
+  - busca pela referência encontra → usa e vincula (o vínculo limpa o marcador);
+  - busca vazia e marcador já gravado (tentativa anterior sem confirmação, interrompida ou ainda em andamento)
+    → **não cria**: `unconfirmed`;
+  - recusa **comprovada** → marcador limpo; nova tentativa pode criar. Só contam: HTTP 400 com erros de validação do
+    Asaas (`errors[].code`) e HTTP 401/403;
+  - qualquer outro resultado → procura de novo; sem achar → `unconfirmed` (marcador mantido): 429 (pode vir de camada
+    intermediária), 404, 408, 409, 422, outros 4xx, 400 sem erros do Asaas, 5xx, timeout, falha de rede, resposta
+    ilegível ou erro inesperado.
+- `unconfirmed` é recuperável: novas chamadas só consultam e vinculam quando o recurso aparecer na busca. Se nunca
+  aparecer (a criação de fato não ocorreu), a liberação é **manual** e exige, cumulativamente:
+  1. conferir no painel do Asaas que não existe cliente (referência = `business_id`) ou assinatura (referência = id da
+     linha) nem cobrança dessa assinatura;
+  2. marcador com pelo menos 1 hora (a ausência de reserva vigente não prova que a chamada antiga terminou);
+  3. nenhuma reserva vigente;
+  4. `select clear_checkout_creation('<id da linha>', 'customer' | 'subscription', null, true);`
+     (sem confirmação → `not_confirmed`; marcador recente → `too_recent`; reserva vigente → `locked`).
+  A limpeza manual também invalida o token da última reserva: um executor antigo não grava mais nenhum vínculo.
+  Procedimento completo: **Conciliação de checkout `unconfirmed`** (abaixo).
+- Resultados: `checkout`, `awaiting_charge`, `in_progress`, `unconfirmed` (com o passo), `refused` (`already_subscribed`, `plan_mismatch`, `previous_open`,
+  `provider_conflict`, `unknown_business`, `invalid_payer`), `retry` (com o passo) e `conflict`.
+- `method` é obrigatório e sem padrão: a forma de pagamento depende da validação da recorrência automática no Asaas.
+- Multa e juros: o contrato não envia esses campos (decisão: sem multa e juros); confirmar no sandbox que a conta não
+  aplica padrão, porque o plano é identificado pelo valor exato.
+- Pagador: nome, CPF/CNPJ (normalizado para dígitos) e e-mail só vão ao Asaas; nunca são gravados nem registrados.
+- Fora da C4a: tela (C4b), troca de plano (C4c), cancelamento e reassinatura (C4d), pacotes (C4e), eventos de
+  assinaturas anteriores pelo histórico (C4f).
+
+## Conciliação de checkout `unconfirmed` (procedimento do operador)
+
+Regra fundamental: **uma busca vazia isolada não prova que a criação não ocorreu nem que não está em andamento.** O
+Asaas não garante consistência imediata da busca por `externalReference` e pode concluir uma requisição que o nosso
+lado abortou. Na dúvida, não limpe: o checkout continua recuperável (cada nova tentativa do cliente só consulta).
+
+Quem executa: operador com acesso ao SQL Editor do Supabase (papel `service_role`/dono do banco) e ao painel ou à API
+do Asaas. A função não está disponível para usuários do app (`authenticated`/`anon`).
+
+### 1. Identificar o negócio e a etapa pendente
+
+```sql
+select b.id as row_id, b.business_id, biz.name as negocio, b.plan, b.status,
+       b.customer_create_started_at, b.subscription_create_started_at,
+       b.provider_customer_id, b.checkout_locked_until,
+       s.provider_customer_id as cliente_vinculado
+  from billing_subscriptions b
+  join businesses biz on biz.id = b.business_id
+  join subscriptions s on s.business_id = b.business_id
+ where b.status <> 'ended'
+   and (b.customer_create_started_at is not null or b.subscription_create_started_at is not null);
+```
+
+- `customer_create_started_at` preenchido → etapa **cliente**.
+- `subscription_create_started_at` preenchido → etapa **assinatura** (o cliente já está vinculado: `provider_customer_id`).
+- `checkout_locked_until` no futuro → há execução em curso: **pare** e volte depois.
+
+### 2. Referências a consultar no Asaas
+
+| Etapa | `externalReference` | Chave alternativa (independe da referência) |
+| --- | --- | --- |
+| Cliente | `business_id` | CPF/CNPJ do pagador (pedir ao dono do negócio; não é guardado no Anota.Ai) |
+| Assinatura | `row_id` (id da linha em `billing_subscriptions`) | `provider_customer_id` já vinculado |
+
+### 3. Conferências (todas obrigatórias, registrando data/hora de cada uma)
+
+Pela API (`GET`, ambiente correto: sandbox ou produção) ou pelo painel, se ele exibir os mesmos dados:
+
+- **Etapa cliente**
+  1. `/v3/customers?externalReference=<business_id>`
+  2. `/v3/customers?cpfCnpj=<somente dígitos>` — um cliente com esse documento criado no horário do marcador indica
+     criação nossa ainda não localizada pela referência.
+- **Etapa assinatura**
+  1. `/v3/subscriptions?externalReference=<row_id>`
+  2. `/v3/subscriptions?customer=<provider_customer_id>` — qualquer assinatura do cliente criada após o marcador.
+  3. `/v3/payments?customer=<provider_customer_id>` — cobranças geradas (a assinatura gera a primeira na criação).
+- Incluir registros removidos/inativos na análise: um recurso removido também prova que a criação ocorreu.
+
+### 4. Decisão
+
+| Situação | Interpretação | Ação |
+| --- | --- | --- |
+| Recurso encontrado pela referência | criação ocorreu | **Não limpar.** A próxima tentativa do cliente encontra e vincula (ou peça ao cliente para tentar de novo). |
+| Encontrado só pela chave alternativa (documento, cliente, cobrança) | criação provável com referência ainda não indexada, ou divergência | **Não limpar.** Repetir a conferência mais tarde; se persistir sem referência, tratar como conflito (escalar; não criar outro). |
+| Nada encontrado, marcador com menos de 1 hora | criação pode estar em andamento | **Não limpar** (a função recusa com `too_recent`). |
+| Nada encontrado em **duas rodadas completas** de conferência, com pelo menos 15 minutos entre elas, marcador com 1 hora ou mais e sem reserva vigente | criação não ocorreu | Pode limpar (passo 5). |
+
+### 5. Limpeza (só com todas as condições do passo 4 atendidas)
+
+```sql
+select clear_checkout_creation('<row_id>', 'customer' | 'subscription', null, true);
+```
+
+| Retorno | Significado |
+| --- | --- |
+| `cleared` | marcador limpo e token da última reserva invalidado; a próxima tentativa do cliente pode criar |
+| `not_confirmed` | faltou `true` no último parâmetro (confirmação da conferência) |
+| `too_recent` | marcador com menos de 1 hora |
+| `locked` | há reserva vigente (execução em curso) |
+| `not_marked` | não há marcador nessa etapa |
+| `not_open` | linha inexistente ou encerrada |
+
+### 6. Registro da evidência e da decisão
+
+O banco não guarda o motivo da limpeza: registre no chamado/incidente, antes de executar o passo 5:
+
+- `row_id`, `business_id`, etapa, valor do marcador (`*_create_started_at`);
+- cada consulta feita (endpoint ou tela, parâmetros, data/hora e resultado, inclusive vazios) nas duas rodadas;
+- decisão (limpar / aguardar / escalar), operador responsável e data/hora;
+- retorno exato de `clear_checkout_creation`, quando executada.
+
+Nunca registre CPF/CNPJ completo no chamado (use só os 3 últimos dígitos).

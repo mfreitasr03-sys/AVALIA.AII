@@ -19,6 +19,7 @@ São 12 tabelas no Postgres do Supabase, todas ligadas a `businesses` por `busin
 | `review_snapshots` | Foto diária do total de avaliações e da nota | N:1 com `businesses`; 1 por dia |
 | `opt_outs` | Telefones que pediram para sair | N:1 com `businesses` |
 | `subscriptions` | Trial e assinatura | 1:1 com `businesses` |
+| `billing_subscriptions` | Histórico de assinaturas no provedor (C4a) | N:1 com `businesses` |
 | `csv_imports` | Histórico e erros de cada importação | N:1 com `businesses` |
 | `payments` | Cobranças do provedor (assinatura ou pacote) | N:1 com `businesses`; único por `provider` + `provider_payment_id` |
 | `credit_grants` | Concessões de créditos (trial, ciclo, pacote, ajuste) com validade | N:1 com `businesses`; 0..1 por `payments` |
@@ -119,7 +120,16 @@ Escrita apenas pelo servidor (service role): o navegador só lê.
 
 ### `subscriptions`
 
-`status` (`trialing`, `active`, `past_due`, `expired`, `canceled`), `plan` (`essencial`, `profissional`; `monthly` e `annual` são planos antigos, fora de venda, mantidos no histórico), `current_period_start`, `trial_ends_at`, `current_period_end`, `billing_provider` (padrão `asaas` para novas linhas; linhas existentes mantêm o provedor gravado), `provider_customer_id`, `provider_subscription_id`, `grace_until` (fim da tolerância de `past_due`), `pending_plan` (downgrade agendado; só plano vendável). Escrita só pelo servidor, via `apply_payment_event` (e, nas próximas etapas, ações de assinatura e jobs).
+`status` (`trialing`, `active`, `past_due`, `expired`, `canceled`), `plan` (`essencial`, `profissional`; `monthly` e `annual` são planos antigos, fora de venda, mantidos no histórico), `current_period_start`, `trial_ends_at`, `current_period_end`, `billing_provider` (padrão `asaas` para novas linhas; linhas existentes mantêm o provedor gravado), `provider_customer_id`, `provider_subscription_id`, `grace_until` (fim da tolerância de `past_due`), `pending_plan` (downgrade agendado; só plano vendável). Escrita só pelo servidor, via `apply_payment_event`, `begin_subscription_checkout` e `link_billing_subscription` (e, nas próximas etapas, troca de plano, cancelamento e jobs). `provider_subscription_id` aponta só para a assinatura **vigente**; as anteriores ficam em `billing_subscriptions`.
+
+### `billing_subscriptions`
+
+Histórico de assinaturas no provedor (C4a). Uma linha por tentativa de assinar: `provider`, `plan` (vendável), `status` (`pending` = checkout aberto sem assinatura no provedor; `active` = assinatura vinculada; `ended` = encerrada, C4d), `provider_customer_id`, `provider_subscription_id`, `created_at`, `linked_at`, `ended_at`, `checkout_token` e `checkout_locked_until` (reserva de execução do checkout: um executor por vez), `customer_create_started_at` e `subscription_create_started_at` (criação iniciada no provedor e ainda não confirmada: bloqueia nova criação).
+
+- O `id` da linha é o `externalReference` da assinatura no Asaas, constante durante todo o checkout (reconciliação de criação incerta).
+- No máximo uma linha em aberto (`pending`/`active`) por negócio; `provider_subscription_id` único por provedor.
+- Ids do provedor, plano, provedor e negócio nunca são trocados depois de gravados (trigger); a linha nunca é apagada.
+- Escrita só pelas funções abaixo (service role); RLS ativa sem policies.
 
 ### `csv_imports`
 
@@ -174,6 +184,11 @@ Cada concessão: `source` (`trial`, `plan_cycle`, `pack`, `adjustment`), `plan`,
 - Unicidade: uma concessão por pagamento; uma `plan_cycle` por negócio e `period_start`; um `trial` por negócio. Pacote exige pagamento do mesmo negócio (FK composta).
 - `remaining` nasce igual a `quantity` e só muda por lançamento no ledger (trigger); `check (remaining between 0 and quantity)` impede saldo negativo.
 - Só inclusão para o servidor (sem UPDATE/DELETE); o dono só lê.
+- Elegibilidade por tipo (`credit_grant_eligible`, C4a), usada por `reserve_credit` e `available_credits`:
+  - `trial`: enquanto `trial_ends_at` não passou **e** nenhuma `plan_cycle` começou (não acumula com a franquia paga);
+  - `plan_cycle`: assinatura `active`, ou `past_due` dentro de `grace_until`;
+  - `pack`: só a própria validade (30 dias), em qualquer status da assinatura;
+  - `adjustment`: regra anterior (trial vigente, `active` ou `past_due` na tolerância).
 
 ### `credit_ledger`
 
@@ -223,8 +238,14 @@ View **`billing_events_attention`** (só service role; `security_invoker`): even
 | `get_whatsapp_credentials(business_id)` | só service role: ID e token da Z-API (lidos do Vault) |
 | `claim_due_messages(limit)` | só service role: reserva mensagens vencidas, 1 por negócio, `SKIP LOCKED`, revalidando o status na linha travada (sem reserva dupla em execuções simultâneas); marca como `send_uncertain` as presas em `sending` há > 10 min (podem ter sido entregues); nunca reserva `send_uncertain` |
 | `claim_message(message_id, business_id, confirm_uncertain = false)` | só service role: reserva uma mensagem para "Disparar agora"; `send_uncertain` só com `confirm_uncertain = true` |
-| `available_credits(business_id)` | só service role: saldo utilizável agora |
-| `reserve_credit(message_id)` | só service role: reserva 1 crédito antes do envio, com trava na assinatura; idempotente; `past_due` só até `grace_until`. Devolve `reserved`, `already_reserved`, `test`, `ineligible` ou `no_credit` |
+| `available_credits(business_id)` | só service role: saldo utilizável agora (mesma elegibilidade por tipo de `reserve_credit`) |
+| `reserve_credit(message_id)` | só service role: reserva 1 crédito elegível (`credit_grant_eligible`) antes do envio, com trava na assinatura; idempotente; trial/franquia antes de pacote. Devolve `reserved`, `already_reserved`, `test`, `ineligible` (nenhum crédito elegível e assinatura fora de dia) ou `no_credit` |
+| `credit_grant_eligible(grant, subscription)`, `subscription_plan_eligible(subscription)`, `subscription_send_eligible(subscription)` | só service role: regras de elegibilidade por tipo de crédito (ver `credit_grants`) |
+| `begin_subscription_checkout(business_id, plan, provider = 'asaas', lease_seconds = 120)` | só service role (C4a): trava a assinatura; com reserva de execução vigente devolve `in_progress`; recusa `already_subscribed` (active/past_due), `plan_mismatch` (checkout aberto com outro plano), `previous_open`, `provider_conflict` (vínculo com outro provedor), `unknown_business`; grava `pending_plan` e o provedor (trial antigo `stripe` sem vínculo passa a `asaas`); cria ou reaproveita a linha `pending`; toma a reserva (token novo); devolve linha, ids já gravados, `first_due_date` (data SP do fim do trial, ou hoje) e `checkout_token` |
+| `link_billing_subscription(row_id, token, customer_id, subscription_id = null)` | só service role (C4a): exige o token da reserva vigente (senão `lost`); grava cliente e assinatura na linha e em `subscriptions` (antes de qualquer evento ser processado); idempotente; valor diferente do gravado ou cliente de outro negócio → `conflict`; limpa o marcador de criação confirmado; não muda status nem plano |
+| `release_subscription_checkout(row_id, token)` | só service role (C4a): libera a reserva de execução (só com o token vigente) |
+| `mark_checkout_creation(row_id, token, step)` | só service role (C4a): grava o marcador antes de criar cliente/assinatura no provedor; `already_marked` = criação anterior sem confirmação (não criar); `lost` sem o token vigente |
+| `clear_checkout_creation(row_id, step, token = null, confirm_absent = false)` | só service role (C4a): limpa o marcador quando a criação comprovadamente não ocorreu — com token (recusa comprovada na própria execução: HTTP 400 com erros do Asaas, 401/403) ou sem token (conciliação manual: exige `confirm_absent`, marcador com 1 hora ou mais e nenhuma reserva vigente; invalida o token da última reserva) |
 | `release_credit(message_id)` | só service role: devolve o consumo em aberto após recusa confirmada; `lost` se a concessão estiver encerrada ou vencida |
 | `plan_credits(plan)` | só service role: créditos por ciclo (`essencial` 20, `profissional` 50, `trial` 10; planos antigos: nulo). Fonte única no banco; teste de integração compara com `@anota/shared` |
 | `plan_offer(plan)` | só service role: créditos, preço e pacote dos planos vendáveis (planos antigos não retornam linha) |

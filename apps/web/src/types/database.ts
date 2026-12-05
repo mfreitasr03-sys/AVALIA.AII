@@ -361,6 +361,28 @@ export type Database = {
         Update: never;
         Relationships: [];
       };
+      billing_subscriptions: {
+        Row: {
+          id: string;
+          business_id: string;
+          provider: string;
+          plan: "essencial" | "profissional";
+          status: "pending" | "active" | "ended";
+          provider_customer_id: string | null;
+          provider_subscription_id: string | null;
+          created_at: Timestamp;
+          linked_at: Timestamp | null;
+          ended_at: Timestamp | null;
+          updated_at: Timestamp;
+          checkout_token: string | null;
+          checkout_locked_until: Timestamp | null;
+          customer_create_started_at: Timestamp | null;
+          subscription_create_started_at: Timestamp | null;
+        };
+        Insert: never; // só pelas funções begin_subscription_checkout / link_billing_subscription
+        Update: never;
+        Relationships: [];
+      };
       webhook_events: {
         Row: {
           id: number;
@@ -430,6 +452,30 @@ export type Database = {
         Returns: Database["public"]["Tables"]["webhook_events"]["Row"][];
       };
       requeue_billing_event: { Args: { p_id: number }; Returns: boolean };
+      begin_subscription_checkout: {
+        Args: { p_business_id: string; p_plan: "essencial" | "profissional"; p_provider?: string; p_lease_seconds?: number };
+        Returns: {
+          status: "ok" | "in_progress" | "already_subscribed" | "plan_mismatch" | "previous_open" | "provider_conflict" | "unknown_business";
+          row_id: string | null;
+          provider_customer_id: string | null;
+          provider_subscription_id: string | null;
+          first_due_date: string | null;
+          checkout_token: string | null;
+        }[];
+      };
+      link_billing_subscription: {
+        Args: { p_row_id: string; p_token: string; p_customer_id: string; p_subscription_id?: string | null };
+        Returns: "linked" | "conflict" | "not_open" | "lost";
+      };
+      release_subscription_checkout: { Args: { p_row_id: string; p_token: string }; Returns: boolean };
+      mark_checkout_creation: {
+        Args: { p_row_id: string; p_token: string; p_step: "customer" | "subscription" };
+        Returns: "marked" | "already_marked" | "already_linked" | "lost" | "not_open";
+      };
+      clear_checkout_creation: {
+        Args: { p_row_id: string; p_step: "customer" | "subscription"; p_token?: string | null; p_confirm_absent?: boolean };
+        Returns: "cleared" | "not_marked" | "lost" | "locked" | "too_recent" | "not_confirmed" | "not_open";
+      };
       plan_credits: { Args: { p_plan: string }; Returns: number | null };
       apply_payment_event: {
         Args: {

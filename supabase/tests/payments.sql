@@ -254,13 +254,17 @@ select pg_temp.check('S: pacote', pg_temp.ev('S', 'confirmed', 'pay_SP', 'pack',
 select pg_temp.check('S: renovação vencida há 15 dias: applied',
   pg_temp.ev('S', 'overdue', 'pay_S2', 'subscription', 'essencial', 2990, null, pg_temp.today() - 15, 'sub_S') = 'applied');
 select pg_temp.check('S: tolerância já expirada', (pg_temp.sub('S')).status = 'past_due' and (pg_temp.sub('S')).grace_until < now());
-select pg_temp.check('S: após a tolerância não reserva, mesmo com pacote válido',
-  available_credits(pg_temp.biz('S')) > 0);
-select pg_temp.check('S: reserva recusada', reserve_credit(pg_temp.msg('S', 1)) = 'ineligible');
+-- C4a: após a tolerância a franquia fica bloqueada; o pacote vale pela própria validade (qualquer status).
+select pg_temp.check('S: após a tolerância só o pacote conta no saldo', available_credits(pg_temp.biz('S')) = 5);
+select pg_temp.check('S: após a tolerância reserva do pacote',
+  reserve_credit(pg_temp.msg('S', 1)) = 'reserved'
+  and (select g.source from credit_ledger l join credit_grants g on g.id = l.grant_id
+        where l.message_id = pg_temp.msg('S', 1) and l.entry_type = 'consume') = 'pack');
 reset role;
 update subscriptions set grace_until = null where business_id = pg_temp.biz('S');
 set role service_role;
-select pg_temp.check('past_due sem grace_until não reserva', reserve_credit(pg_temp.msg('S', 2)) = 'ineligible');
+select pg_temp.check('past_due sem grace_until: franquia bloqueada, só o pacote',
+  available_credits(pg_temp.biz('S')) = 4 and reserve_credit(pg_temp.msg('S', 2)) = 'reserved');
 reset role;
 
 -- ---------------------------------------------------------------- plano inesperado
