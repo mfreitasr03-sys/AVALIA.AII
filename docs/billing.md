@@ -266,7 +266,8 @@ O pagamento desse valor é registrado **sem franquia** e cai na conciliação. N
 4. **Reabrir a sincronização** (só com divergência confirmada no passo 3):
    `select reopen_plan_change_sync('<change_id>');` — `reopened`: o pedido `applied/done` volta a pendente, o token
    anterior é invalidado e plano, pagamentos e franquias não mudam; `locked`: há reserva vigente, aguardar;
-   `not_applicable`: o pedido não está `applied/done`. Em seguida, chamar `syncPlanChange` (`PUT` + leitura). Se
+   `not_applicable`: o pedido não está `applied/done`. A reabertura fica registrada em `subscription_plan_change_ops`
+   (`kind = 'reopen'`); o banco não guarda quem executou — registre o operador no chamado. Em seguida, chamar `syncPlanChange` (`PUT` + leitura). Se
    devolver `quarantine`, aguardar o horário de `plan_change_quarantine_until`.
 5. **Pagamento sem franquia**: decisão manual e registrada no chamado —
    - **ajuste autorizado**: conceder os créditos do ciclo por `credit_grants` com `source = 'adjustment'` (quantidade e

@@ -291,6 +291,8 @@ reset role;
 -- R (applied/done): reabertura manual
 reset role;
 create temp table r_before as select (select count(*) from subscription_plan_change_ops where change_id = (pg_temp.chg('R')).id) as ops,
+  (select array_agg(row(o.id, o.kind, o.target_cents, o.outcome, o.error, o.created_at)::text order by o.id)
+     from subscription_plan_change_ops o where o.change_id = (pg_temp.chg('R')).id) as ops_rows,
   (pg_temp.sub('R')).plan as plan, (select count(*) from credit_grants where business_id = pg_temp.biz('R')) as grants;
 grant all on r_before to service_role;
 set role service_role;
@@ -303,6 +305,16 @@ update subscription_plan_changes set sync_locked_until = now() + interval '1 min
 set role service_role;
 select pg_temp.check('reserva vigente → locked, nada muda', reopen_plan_change_sync((pg_temp.chg('R')).id) = 'locked' and (pg_temp.chg('R')).sync_state = 'done');
 reset role;
+-- atomicidade: se o registro da reabertura falhar, a reabertura também é desfeita
+alter table subscription_plan_change_ops add constraint test_block_reopen check (kind <> 'reopen') not valid;
+update subscription_plan_changes set sync_locked_until = null where id = (pg_temp.chg('R')).id;
+set role service_role;
+select pg_temp.expect_error('falha ao registrar a reabertura aborta a operação', $q$select reopen_plan_change_sync((pg_temp.chg('R')).id)$q$, '23514');
+select pg_temp.check('atomicidade: nada reaberto e nenhum registro novo',
+  (pg_temp.chg('R')).sync_state = 'done' and (pg_temp.chg('R')).sync_reopened_at is null
+  and (select count(*) from subscription_plan_change_ops where change_id = (pg_temp.chg('R')).id) = (select ops from r_before));
+reset role;
+alter table subscription_plan_change_ops drop constraint test_block_reopen;
 -- execução antiga com reserva vencida e token ainda presente
 update subscription_plan_changes set sync_token = gen_random_uuid(), sync_locked_until = now() - interval '1 second' where id = (pg_temp.chg('R')).id;
 create temp table stale_rtok as select (pg_temp.chg('R')).sync_token as t;
@@ -312,13 +324,24 @@ select reopen_plan_change_sync((pg_temp.chg('R')).id) as res \gset o1_
 select pg_temp.check('reabertura: applied/pending, token invalidado, data registrada',
   :'o1_res' = 'reopened' and (pg_temp.chg('R')).status = 'applied' and (pg_temp.chg('R')).sync_state = 'pending'
   and (pg_temp.chg('R')).sync_token is null and (pg_temp.chg('R')).sync_reopened_at is not null);
-select pg_temp.check('reabertura preserva histórico, plano e franquias',
-  (select count(*) from subscription_plan_change_ops where change_id = (pg_temp.chg('R')).id) = (select ops from r_before)
+select pg_temp.check('reabertura registrada no histórico: pedido, tipo reopen, alvo e momento (sem operador)',
+  (select count(*) from subscription_plan_change_ops where change_id = (pg_temp.chg('R')).id) = (select ops from r_before) + 1
+  and exists (select 1 from subscription_plan_change_ops o
+               where o.change_id = (pg_temp.chg('R')).id and o.kind = 'reopen' and o.outcome = 'reopened'
+                 and o.target_cents = (pg_temp.chg('R')).to_price_cents and o.error is null
+                 and o.created_at = (pg_temp.chg('R')).sync_reopened_at));
+select pg_temp.check('registros anteriores preservados (idênticos)',
+  (select array_agg(row(o.id, o.kind, o.target_cents, o.outcome, o.error, o.created_at)::text order by o.id)
+     from subscription_plan_change_ops o where o.change_id = (pg_temp.chg('R')).id and o.kind <> 'reopen') = (select ops_rows from r_before));
+select pg_temp.check('reabertura preserva plano e franquias',
+  true
   and (pg_temp.sub('R')).plan = (select plan from r_before) and (pg_temp.sub('R')).pending_plan is null
   and (select count(*) from credit_grants where business_id = pg_temp.biz('R')) = (select grants from r_before));
 select pg_temp.check('execução anterior não finaliza a operação reaberta (fencing) → lost',
   finish_plan_change_sync((pg_temp.chg('R')).id, (select t from stale_rtok), 2990, 'done') = 'lost' and (pg_temp.chg('R')).sync_state = 'pending');
-select pg_temp.check('reabrir de novo (já pendente) → not_applicable', reopen_plan_change_sync((pg_temp.chg('R')).id) = 'not_applicable');
+select pg_temp.check('reabrir de novo (já pendente) → not_applicable, sem novo registro',
+  reopen_plan_change_sync((pg_temp.chg('R')).id) = 'not_applicable'
+  and (select count(*) from subscription_plan_change_ops where change_id = (pg_temp.chg('R')).id and kind = 'reopen') = 1);
 select pg_temp.claim('R');
 select pg_temp.check('reaberto: sem reversão incerta não há quarentena; reserva apply com o valor aplicado',
   (pg_temp.lastc('R')).status = 'claimed' and (pg_temp.lastc('R')).kind = 'apply' and (pg_temp.lastc('R')).target = 2990);

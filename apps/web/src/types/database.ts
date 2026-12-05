@@ -169,9 +169,9 @@ export type Database = {
         Row: {
           id: number;
           change_id: string;
-          kind: "apply" | "revert";
+          kind: "apply" | "revert" | "reopen";
           target_cents: number;
-          outcome: "done" | "uncertain" | "unavailable" | "refused" | "mismatch";
+          outcome: "done" | "uncertain" | "unavailable" | "refused" | "mismatch" | "reopened";
           error: string | null;
           created_at: Timestamp;
         };
