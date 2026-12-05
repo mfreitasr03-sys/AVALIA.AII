@@ -81,3 +81,64 @@ export function deliveryUpdateFor(status: string): "delivered" | "read" | null {
   if (s === "READ" || s === "PLAYED") return "read";
   return null;
 }
+
+// ---------------------------------------------------------------------------
+// Registro mínimo (LGPD)
+// ---------------------------------------------------------------------------
+
+type ReceivedEvent = Extract<ZapiWebhook, { type: "ReceivedCallback" }>;
+
+/**
+ * RN-12: a mensagem recebida é um pedido de descadastro que conseguimos atender
+ * (não é nossa, não é de grupo, é só a palavra e o telefone é identificável).
+ */
+export function isOptOutRequest(event: ReceivedEvent): boolean {
+  return (
+    !event.fromMe &&
+    !event.isGroup &&
+    event.text !== undefined &&
+    isOptOutText(event.text.message) &&
+    phoneFromZapi(event.phone) !== null
+  );
+}
+
+export type WebhookMetadata = Record<string, string | number | boolean | string[] | null>;
+
+export type WebhookRecord = {
+  externalId: string;
+  eventType: ZapiWebhook["type"];
+  /** Só metadados operacionais: nunca texto de mensagem nem telefone. */
+  metadata: WebhookMetadata;
+};
+
+/**
+ * Decide se o evento precisa ser registrado e processado e quais metadados guardar.
+ * Mensagens recebidas que não são descadastro devolvem null: não são armazenadas nem processadas.
+ * O texto e o telefone ficam só em memória, durante o processamento.
+ */
+export function toWebhookRecord(event: ZapiWebhook): WebhookRecord | null {
+  const base = { externalId: webhookEventKey(event), eventType: event.type };
+  switch (event.type) {
+    case "ReceivedCallback":
+      if (!isOptOutRequest(event)) return null;
+      return {
+        ...base,
+        metadata: { instanceId: event.instanceId, messageId: event.messageId, command: "opt_out", momment: event.momment ?? null },
+      };
+    case "MessageStatusCallback":
+      return {
+        ...base,
+        metadata: { instanceId: event.instanceId, status: event.status, ids: event.ids, momment: event.momment ?? null },
+      };
+    case "ConnectedCallback":
+      return {
+        ...base,
+        metadata: { instanceId: event.instanceId, connected: event.connected ?? true, momment: event.momment ?? null },
+      };
+    case "DisconnectedCallback":
+      return {
+        ...base,
+        metadata: { instanceId: event.instanceId, error: event.error ?? null, momment: event.momment ?? null },
+      };
+  }
+}

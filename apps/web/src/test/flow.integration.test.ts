@@ -41,7 +41,7 @@ const zapi = {
 };
 
 // Simula falha do banco ao gravar o resultado de um envio já feito (PATCH status=sent).
-const dbFaults = { failSentPersist: 0 };
+const dbFaults = { failSentPersist: 0, failOptOut: 0 };
 
 function zapiFetch(url: URL, init: RequestInit | undefined): Response {
   zapi.requests += 1;
@@ -169,6 +169,26 @@ async function webhook(payload: unknown, secret = "whsec-teste") {
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 
+async function webhookRaw(body: string, secret = "whsec-teste") {
+  const { POST } = await import("@/app/api/webhooks/zapi/route");
+  const res = await POST(
+    new NextRequest(`https://app.anota.test/api/webhooks/zapi?secret=${secret}`, {
+      method: "POST",
+      body,
+      headers: { "content-type": "application/json" },
+    }),
+  );
+  return res.status;
+}
+
+async function loggedEvent(externalId: string) {
+  const rows = await sql<{ event_type: string; payload_text: string; processed_at: Date | null; error: string | null }>(
+    "select event_type, payload::text as payload_text, processed_at, error from webhook_events where provider = 'zapi' and external_id = $1",
+    [externalId],
+  );
+  return rows[0];
+}
+
 async function sync(withQr: boolean) {
   const { createAdminClient } = await import("@/lib/supabase/admin");
   const { syncConnection } = await import("@/lib/whatsapp/service");
@@ -189,6 +209,10 @@ describeIfDb("fluxo de ponta a ponta: conectar → cadastrar → cron → clique
         const body = typeof init?.body === "string" ? init.body : "";
         if (dbFaults.failSentPersist > 0 && init?.method === "PATCH" && url.pathname.endsWith("/messages") && body.includes('"status":"sent"')) {
           dbFaults.failSentPersist -= 1;
+          return Response.json({ code: "08006", message: "conexão com o banco perdida (simulada)" }, { status: 503 });
+        }
+        if (dbFaults.failOptOut > 0 && url.pathname.endsWith("/rpc/register_opt_out")) {
+          dbFaults.failOptOut -= 1;
           return Response.json({ code: "08006", message: "conexão com o banco perdida (simulada)" }, { status: 503 });
         }
         return fakeSupabase(input, init);
@@ -337,6 +361,93 @@ describeIfDb("fluxo de ponta a ponta: conectar → cadastrar → cron → clique
     const sentBefore = zapi.sent.length;
     await runCron();
     expect(zapi.sent.length).toBe(sentBefore);
+  });
+
+  it("privacidade: o SAIR fica registrado só com metadados, sem texto nem telefone", async () => {
+    const logged = await loggedEvent("received:IN-1");
+    expect(logged?.event_type).toBe("ReceivedCallback");
+    expect(logged?.processed_at).not.toBeNull();
+    expect(JSON.parse(logged?.payload_text ?? "{}")).toEqual({
+      instanceId: zapi.instanceId,
+      messageId: "IN-1",
+      command: "opt_out",
+      momment: 3,
+    });
+    expect(logged?.payload_text).not.toMatch(/sair/i);
+    expect(logged?.payload_text).not.toContain("977776666");
+  });
+
+  it("privacidade: conversa comum é ignorada e não deixa nenhum registro", async () => {
+    const before = await sql<{ n: number }>("select count(*)::int as n from webhook_events");
+    const res = await webhook({
+      type: "ReceivedCallback",
+      instanceId: zapi.instanceId,
+      messageId: "IN-CONVERSA",
+      phone: "5521977776666",
+      fromMe: false,
+      isGroup: false,
+      momment: 4,
+      text: { message: "Oi! Posso remarcar para sexta? Meu endereço mudou." },
+    });
+    expect(res).toEqual({ status: 200, body: { ignored: true } });
+    const after = await sql<{ n: number }>("select count(*)::int as n from webhook_events");
+    expect(after[0]?.n).toBe(before[0]?.n);
+    const leaked = await sql<{ n: number }>(
+      "select count(*)::int as n from webhook_events where payload::text ilike '%remarcar%' or payload::text like '%977776666%'",
+    );
+    expect(leaked[0]?.n).toBe(0);
+  });
+
+  it("status de entrega: registro guarda só ids e status, e reentrega é idempotente", async () => {
+    const payload = { type: "MessageStatusCallback", instanceId: zapi.instanceId, status: "READ", ids: ["WAMSG1"], momment: 2, phone: "5521999991234" };
+    const { webhookEventKey, zapiWebhookSchema } = await import("@/lib/whatsapp/webhook");
+    const logged = await loggedEvent(webhookEventKey(zapiWebhookSchema.parse(payload)));
+    expect(logged?.processed_at).not.toBeNull();
+    expect(JSON.parse(logged?.payload_text ?? "{}")).toEqual({ instanceId: zapi.instanceId, status: "READ", ids: ["WAMSG1"], momment: 2 });
+    expect(logged?.payload_text).not.toContain("999991234");
+    expect((await webhook(payload)).body).toEqual({ duplicate: true });
+    expect((await message("+5521999991234")).read_at).not.toBeNull();
+  });
+
+  it("webhook inválido continua recusado (JSON quebrado, segredo errado) e formato desconhecido não é gravado", async () => {
+    const before = await sql<{ n: number }>("select count(*)::int as n from webhook_events");
+    expect(await webhookRaw("{nao é json")).toBe(400);
+    expect(await webhook({ type: "ReceivedCallback", phone: "5521977776666" })).toEqual({ status: 200, body: { ignored: true } });
+    const after = await sql<{ n: number }>("select count(*)::int as n from webhook_events");
+    expect(after[0]?.n).toBe(before[0]?.n);
+    expect(await webhookRaw(JSON.stringify({ type: "ConnectedCallback", instanceId: zapi.instanceId }), "errado")).toBe(401);
+  });
+
+  it("falha ao registrar o opt-out: a reentrega da Z-API reprocessa e o SAIR não se perde", async () => {
+    await register("Hugo", "+5521921112222", true);
+    const payload = {
+      type: "ReceivedCallback",
+      instanceId: zapi.instanceId,
+      messageId: "IN-FALHA",
+      phone: "5521921112222",
+      fromMe: false,
+      isGroup: false,
+      momment: 5,
+      text: { message: "PARAR" },
+    };
+    dbFaults.failOptOut = 1;
+    const first = await webhook(payload);
+    expect(first.status).toBe(500);
+    const failed = await loggedEvent("received:IN-FALHA");
+    expect(failed?.processed_at).toBeNull();
+    expect(failed?.error).toMatch(/register_opt_out falhou/);
+    expect(failed?.error).not.toContain("921112222");
+    expect((await message("+5521921112222")).status).not.toBe("skipped_opt_out");
+
+    const retry = await webhook(payload);
+    expect(retry).toEqual({ status: 200, body: { ok: true, matched: true } });
+    const done = await loggedEvent("received:IN-FALHA");
+    expect(done?.processed_at).not.toBeNull();
+    expect(done?.error).toBeNull();
+    expect((await message("+5521921112222")).status).toBe("skipped_opt_out");
+    const [optOut] = await sql<{ n: number }>("select count(*)::int as n from opt_outs where phone_e164 = '+5521921112222'");
+    expect(optOut?.n).toBe(1);
+    expect((await webhook(payload)).body).toEqual({ duplicate: true });
   });
 
   it("webhook com segredo errado é recusado", async () => {

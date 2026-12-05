@@ -5,9 +5,9 @@ import { createAdminClient, type AdminClient } from "@/lib/supabase/admin";
 import { applyConnectionEvent } from "@/lib/whatsapp/service";
 import {
   deliveryUpdateFor,
-  isOptOutText,
+  isOptOutRequest,
   phoneFromZapi,
-  webhookEventKey,
+  toWebhookRecord,
   zapiWebhookSchema,
   type ZapiWebhook,
 } from "@/lib/whatsapp/webhook";
@@ -33,18 +33,40 @@ export async function POST(request: NextRequest) {
   if (!parsed.success) return NextResponse.json({ ignored: true }); // tipos que não usamos (presença etc.)
   const event = parsed.data;
 
+  // LGPD: só eventos que o app usa são registrados, e só com metadados.
+  // Conversas comuns recebidas pelo WhatsApp do negócio não são armazenadas nem processadas.
+  const record = toWebhookRecord(event);
+  if (!record) return NextResponse.json({ ignored: true });
+
   const admin = createAdminClient();
 
-  // Idempotência: o mesmo evento reenviado é ignorado.
+  // Idempotência: evento já processado é ignorado; evento registrado que falhou é reprocessado
+  // (os handlers são idempotentes), para não perder, por exemplo, um "SAIR".
+  let eventId: number;
   const { data: logged, error: logError } = await admin
     .from("webhook_events")
-    .insert({ provider: "zapi", external_id: webhookEventKey(event), event_type: event.type, payload: body })
+    .insert({ provider: "zapi", external_id: record.externalId, event_type: record.eventType, payload: record.metadata })
     .select("id")
     .single();
   if (logError) {
-    if (logError.code === "23505") return NextResponse.json({ duplicate: true });
-    console.error("[webhook.zapi.log]", logError.message);
-    return jsonError(500, "log_failed", "Falha ao registrar o evento.");
+    if (logError.code !== "23505") {
+      console.error("[webhook.zapi.log]", logError.code, logError.message);
+      return jsonError(500, "log_failed", "Falha ao registrar o evento.");
+    }
+    const { data: existing, error: lookupError } = await admin
+      .from("webhook_events")
+      .select("id, processed_at")
+      .eq("provider", "zapi")
+      .eq("external_id", record.externalId)
+      .single();
+    if (lookupError || !existing) {
+      console.error("[webhook.zapi.lookup]", lookupError?.code, lookupError?.message);
+      return jsonError(500, "log_failed", "Falha ao registrar o evento.");
+    }
+    if (existing.processed_at) return NextResponse.json({ duplicate: true });
+    eventId = existing.id;
+  } else {
+    eventId = logged.id;
   }
 
   const { data: connection } = await admin
@@ -55,11 +77,11 @@ export async function POST(request: NextRequest) {
 
   try {
     if (connection) await handle(admin, connection, event);
-    await admin.from("webhook_events").update({ processed_at: new Date().toISOString() }).eq("id", logged.id);
+    await admin.from("webhook_events").update({ processed_at: new Date().toISOString(), error: null }).eq("id", eventId);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error("[webhook.zapi]", event.type, message);
-    await admin.from("webhook_events").update({ error: message }).eq("id", logged.id);
+    await admin.from("webhook_events").update({ error: message.slice(0, 500) }).eq("id", eventId);
     return jsonError(500, "processing_failed", "Falha ao processar o evento.");
   }
 
@@ -102,7 +124,8 @@ async function handle(admin: AdminClient, connection: WhatsappConnectionRow, eve
 
     case "ReceivedCallback": {
       // RN-12: "SAIR", "PARAR" ou "STOP" descadastra o telefone naquele negócio.
-      if (event.fromMe || event.isGroup || !event.text || !isOptOutText(event.text.message)) return;
+      // O telefone é usado só aqui, em memória; não vai para webhook_events nem para os logs.
+      if (!isOptOutRequest(event)) return;
       const phone = phoneFromZapi(event.phone);
       if (!phone) return;
       const { error } = await admin.rpc("register_opt_out", {
@@ -110,7 +133,7 @@ async function handle(admin: AdminClient, connection: WhatsappConnectionRow, eve
         p_phone_e164: phone,
         p_source: "whatsapp_reply",
       });
-      if (error) throw new Error(`register_opt_out: ${error.message}`);
+      if (error) throw new Error(`register_opt_out falhou (${error.code ?? "sem código"})`);
       return;
     }
   }

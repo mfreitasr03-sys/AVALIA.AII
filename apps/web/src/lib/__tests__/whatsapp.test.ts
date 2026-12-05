@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { nextConnectionState } from "@/lib/whatsapp/connection-state";
 import { classifyZapiError, createZapiClient, ZapiError } from "@/lib/whatsapp/zapi";
-import { deliveryUpdateFor, isOptOutText, phoneFromZapi, webhookEventKey, zapiWebhookSchema } from "@/lib/whatsapp/webhook";
+import {
+  deliveryUpdateFor,
+  isOptOutRequest,
+  isOptOutText,
+  phoneFromZapi,
+  toWebhookRecord,
+  webhookEventKey,
+  zapiWebhookSchema,
+} from "@/lib/whatsapp/webhook";
 import { buildShortLink, firstName, generateMessageToken, renderMessage, toZapiPhone } from "@/lib/sending/render";
 
 describe("máquina de estados da conexão", () => {
@@ -158,5 +166,60 @@ describe("montagem da mensagem", () => {
   it("helpers", () => {
     expect(firstName("  JOÃO  pedro")).toBe("João");
     expect(toZapiPhone("+5521999991234")).toBe("5521999991234");
+  });
+});
+
+describe("registro mínimo de webhooks (LGPD)", () => {
+  const received = (text: string, extra: Record<string, unknown> = {}) =>
+    zapiWebhookSchema.parse({
+      type: "ReceivedCallback",
+      instanceId: "INST1",
+      messageId: "MSG-1",
+      phone: "5521977776666",
+      fromMe: false,
+      isGroup: false,
+      momment: 10,
+      text: { message: text },
+      ...extra,
+    });
+
+  it("SAIR vira registro só com metadados: sem texto e sem telefone", () => {
+    const record = toWebhookRecord(received("Sair"));
+    expect(record).toEqual({
+      externalId: "received:MSG-1",
+      eventType: "ReceivedCallback",
+      metadata: { instanceId: "INST1", messageId: "MSG-1", command: "opt_out", momment: 10 },
+    });
+    const serialized = JSON.stringify(record);
+    expect(serialized).not.toMatch(/sair/i);
+    expect(serialized).not.toContain("977776666");
+  });
+
+  it("conversa comum não é registrada nem processada", () => {
+    expect(toWebhookRecord(received("Oi, meu CPF é 123.456.789-00, posso remarcar?"))).toBeNull();
+    expect(toWebhookRecord(received("vou sair mais cedo hoje"))).toBeNull();
+  });
+
+  it("SAIR enviado pelo próprio negócio, em grupo ou de telefone não identificável não é registrado", () => {
+    expect(toWebhookRecord(received("SAIR", { fromMe: true }))).toBeNull();
+    expect(toWebhookRecord(received("SAIR", { isGroup: true }))).toBeNull();
+    expect(toWebhookRecord(received("SAIR", { phone: "81896604192873@lid" }))).toBeNull();
+    expect(isOptOutRequest(received("SAIR"))).toBe(true);
+  });
+
+  it("status de entrega guarda só ids e status (mesma chave de idempotência)", () => {
+    const event = zapiWebhookSchema.parse({ type: "MessageStatusCallback", instanceId: "INST1", status: "READ", ids: ["b", "a"], momment: 5, phone: "5521977776666" });
+    expect(toWebhookRecord(event)).toEqual({
+      externalId: webhookEventKey(event),
+      eventType: "MessageStatusCallback",
+      metadata: { instanceId: "INST1", status: "READ", ids: ["b", "a"], momment: 5 },
+    });
+  });
+
+  it("conexão e desconexão não guardam o telefone", () => {
+    const connected = toWebhookRecord(zapiWebhookSchema.parse({ type: "ConnectedCallback", instanceId: "INST1", connected: true, phone: "5521988887777", momment: 1 }));
+    expect(connected?.metadata).toEqual({ instanceId: "INST1", connected: true, momment: 1 });
+    const disconnected = toWebhookRecord(zapiWebhookSchema.parse({ type: "DisconnectedCallback", instanceId: "INST1", error: "Device has been disconnected", momment: 2 }));
+    expect(disconnected?.metadata).toEqual({ instanceId: "INST1", error: "Device has been disconnected", momment: 2 });
   });
 });
