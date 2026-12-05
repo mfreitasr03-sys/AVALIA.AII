@@ -143,9 +143,10 @@ echo "OK: reservas concorrentes sem duplicidade nem saldo negativo"
 echo "== corrida na concessão"
 $PSQL -c "insert into auth.users values ('00000000-0000-0000-0000-0000000000c3', '{\"business_name\":\"Corrida Pagamento\"}')" >/dev/null
 BIZ=$($PSQL -c "select id from businesses where name = 'Corrida Pagamento'")
-C1=$($PSQL -c "select date_trunc('day', now()) - interval '3 days'")
-pay_sql() { # $1 id do pagamento, $2 início do ciclo
-  echo "select apply_payment_event('asaas', 'confirmed', '$1', '$BIZ', 'subscription', 'essencial', 2990, null, '$2'::timestamptz, '$2'::timestamptz + interval '1 month', 'sub_RACE', now())"
+$PSQL -c "update subscriptions set pending_plan = 'essencial' where business_id = '$BIZ'" >/dev/null
+C1=$($PSQL -c "select ((now() at time zone 'America/Sao_Paulo')::date - 3)")
+pay_sql() { # $1 id do pagamento, $2 vencimento (data civil); próximo vencimento um mês depois
+  echo "select apply_payment_event('asaas', 'confirmed', '$1', '$BIZ', 'subscription', 'essencial', 2990, null, '$2'::date, ('$2'::date + interval '1 month')::date, 'sub_RACE', now())"
 }
 pay_race() { # $1 e $2: ids dos pagamentos; $3: início do ciclo. Sessão 1 segura a transação por 2 s.
   $PSQL -c "begin; $(pay_sql "$1" "$3"); select pg_sleep(2); commit;" > "$DATA/p1.out" &
@@ -161,7 +162,7 @@ pay_race pay_RACE_1 pay_RACE_1 "$C1"
 echo "mesmo pagamento: $P1 / $P2 | cotas: $(cycles)"
 if [ "$P1" != "applied" ] || [ "$P2" != "duplicate" ] || [ "$(cycles)" != "1" ]; then echo "FALHA: concessão duplicada do mesmo pagamento"; exit 1; fi
 
-C2=$($PSQL -c "select ('$C1'::timestamptz + interval '1 month')")
+C2=$($PSQL -c "select ('$C1'::date + interval '1 month')::date")
 pay_race pay_RACE_2 pay_RACE_3 "$C2"
 echo "mesmo ciclo, pagamentos diferentes: $P1 / $P2 | cotas: $(cycles)"
 if [ "$P1" != "applied" ] || [ "$P2" != "reconcile_duplicate_cycle" ] || [ "$(cycles)" != "2" ]; then echo "FALHA: ciclo com duas cotas"; exit 1; fi

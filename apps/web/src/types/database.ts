@@ -399,12 +399,14 @@ export type Database = {
           p_plan: Plan;
           p_amount_cents: number;
           p_credits?: number | null;
-          p_period_start?: Timestamp | null;
-          p_period_end?: Timestamp | null;
+          /** Vencimento desta cobrança (data civil YYYY-MM-DD) = início do ciclo, incluído. */
+          p_due_date?: string | null;
+          /** Vencimento da próxima cobrança da recorrência (data civil) = fim do ciclo, excluído. */
+          p_next_due_date?: string | null;
           p_provider_subscription_id?: string | null;
           p_occurred_at?: Timestamp | null;
         };
-        /** applied | duplicate | ignored_stale | rejected_<motivo> | reconcile_<motivo> */
+        /** applied | duplicate | ignored_stale | rejected_<motivo> | reconcile_<motivo> (ver docs/data-model.md) */
         Returns: string;
       };
       get_whatsapp_credentials: { Args: { p_business_id: string }; Returns: { instance_id: string; token: string }[] };
