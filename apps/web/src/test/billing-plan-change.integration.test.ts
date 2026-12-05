@@ -310,6 +310,95 @@ describeIfDb("troca de plano agendada (C4b-1)", () => {
     expect(await s.revert(b.biz, res.changeId)).toEqual({ status: "refused", reason: "already_applied" });
   });
 
+  it("correção: reversão com timeout preserva pending_plan; pagamento do novo valor é aplicado com franquia e o valor é ressincronizado", async () => {
+    const b = await activeBusiness("profissional");
+    const s = await svc();
+    const res = await s.request(b.biz, "essencial");
+    if (res.status !== "scheduled") throw new Error("pedido não criado");
+    asaas.putFault = "fail";
+    expect(await s.revert(b.biz, res.changeId)).toMatchObject({ status: "reverting", sync: "pending" });
+    expect(await sub(b.biz)).toMatchObject({ plan: "profissional", pending_plan: "essencial" }); // preservado
+    expect((await change(res.changeId)).status).toBe("reverting");
+
+    expect((await pay(b, `pay_${b.k}_1`, `evt_c4b_fix1_${b.k}`)).result).toBe("applied"); // não reconcile_unexpected_plan
+    expect(await sub(b.biz)).toMatchObject({ plan: "essencial", pending_plan: null });
+    expect(await change(res.changeId)).toMatchObject({ status: "applied", sync_state: "pending" });
+    const [g] = await sql<{ n: number }>(
+      "select count(*)::int as n from credit_grants g join payments p on p.id = g.payment_id where p.provider_payment_id = $1",
+      [`pay_${b.k}_1`],
+    );
+    expect(g!.n).toBe(1);
+    expect(await s.sync(res.changeId)).toEqual({ sync: "done" });
+    expect(asaas.subs.get(b.subId)!.value).toBe(29.9);
+    expect(await change(res.changeId)).toMatchObject({ status: "applied", sync_state: "done" });
+  });
+
+  it("correção: PUT antigo da reversão aplicado no Asaas DEPOIS do pagamento → nova sincronização restaura o valor do plano aplicado", async () => {
+    const b = await activeBusiness("profissional");
+    const s = await svc();
+    const res = await s.request(b.biz, "essencial");
+    if (res.status !== "scheduled") throw new Error("pedido não criado");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const orig = globalThis.fetch;
+    let held = false;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (!held && url.origin === ASAAS_ORIGIN && init?.method === "PUT") {
+        held = true;
+        await gate; // PUT do valor antigo em trânsito
+      }
+      return orig(input, init);
+    }) as typeof fetch;
+    let revert;
+    try {
+      revert = s.revert(b.biz, res.changeId);
+      while (!held) await new Promise((r) => setTimeout(r, 5));
+      // pagamento do novo valor confirmado enquanto o PUT da reversão está em trânsito
+      expect((await pay(b, `pay_${b.k}_1`, `evt_c4b_fix2_${b.k}`)).result).toBe("applied");
+      expect(await change(res.changeId)).toMatchObject({ status: "applied", sync_state: "pending" });
+      release(); // o Asaas aplica o valor ANTIGO depois do pagamento
+      expect(await revert).toMatchObject({ status: "reverting", sync: "pending" }); // resultado da reversão: lost
+    } finally {
+      globalThis.fetch = orig;
+    }
+    expect(asaas.subs.get(b.subId)!.value).toBe(59.9); // divergência externa: Asaas com o valor antigo
+    expect(charge(`pay_${b.k}_2`).value).toBe(59.9);
+    expect(await sub(b.biz)).toMatchObject({ plan: "essencial", pending_plan: null });
+
+    expect(await s.sync(res.changeId)).toEqual({ sync: "in_progress" }); // espera o prazo da reserva antiga
+    await sql("update subscription_plan_changes set sync_locked_until = now() - interval '1 second' where id = $1", [res.changeId]);
+    expect(await s.sync(res.changeId)).toEqual({ sync: "done" }); // restaura o valor do plano aplicado
+    expect(asaas.subs.get(b.subId)!.value).toBe(29.9);
+    expect([2, 3].map((i) => charge(`pay_${b.k}_${i}`).value)).toEqual([29.9, 29.9]);
+    expect(await change(res.changeId)).toMatchObject({ status: "applied", sync_state: "done" });
+    expect(await s.sync(res.changeId)).toEqual({ sync: "nothing" }); // repetição: nada a fazer
+    expect((await ops(res.changeId)).map((o) => `${o.kind}:${o.outcome}`)).toEqual(["apply:done", "apply:done"]);
+  });
+
+  it("correção: cobrança futura paga com o novo valor durante a reversão impede a confirmação; pagamento aplicado com franquia", async () => {
+    const b = await activeBusiness("profissional");
+    const s = await svc();
+    const res = await s.request(b.biz, "essencial");
+    if (res.status !== "scheduled") throw new Error("pedido não criado");
+    const orig = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.origin === ASAAS_ORIGIN && init?.method === "PUT") charge(`pay_${b.k}_1`).status = "RECEIVED"; // cliente paga antes do PUT
+      return orig(input, init);
+    }) as typeof fetch;
+    try {
+      expect(await s.revert(b.biz, res.changeId)).toMatchObject({ status: "reverting", sync: "pending" });
+    } finally {
+      globalThis.fetch = orig;
+    }
+    expect(charge(`pay_${b.k}_1`).value).toBe(29.9); // paga com o novo valor, não alterada
+    expect((await ops(res.changeId)).at(-1)).toMatchObject({ kind: "revert", outcome: "mismatch" });
+    expect((await sub(b.biz)).pending_plan).toBe("essencial");
+    expect((await pay(b, `pay_${b.k}_1`, `evt_c4b_fix3_${b.k}`)).result).toBe("applied");
+    expect(await change(res.changeId)).toMatchObject({ status: "applied", sync_state: "pending" });
+  });
+
   it("cartão bloqueado enquanto a tokenização não for validada: nenhum pedido, nenhum PUT", async () => {
     const b = await activeBusiness("essencial", { billingType: "CREDIT_CARD" });
     const puts = asaas.puts.length;

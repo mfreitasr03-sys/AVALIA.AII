@@ -138,13 +138,14 @@ reset role;
 -- B (downgrade synced): reverter antes de pagar o novo valor
 set role service_role;
 select revert_plan_change(pg_temp.biz('B'), (pg_temp.chg('B')).id) as res \gset v1_
-select pg_temp.check('reversão antes do pagamento → reverting, pending_plan limpo, sincronização pendente',
+select pg_temp.check('reversão iniciada → reverting, sincronização pendente, pending_plan PRESERVADO (novo valor ainda aceito)',
   :'v1_res' = 'ok' and (pg_temp.chg('B')).status = 'reverting' and (pg_temp.chg('B')).sync_state = 'pending'
-  and (pg_temp.sub('B')).pending_plan is null and (pg_temp.sub('B')).plan = 'profissional');
+  and (pg_temp.sub('B')).pending_plan = 'essencial' and (pg_temp.sub('B')).plan = 'profissional');
 select pg_temp.claim('B');
 select pg_temp.check('reversão: alvo = preço anterior (revert)', (pg_temp.lastc('B')).target = 5990 and (pg_temp.lastc('B')).kind = 'revert');
 select finish_plan_change_sync((pg_temp.chg('B')).id, (pg_temp.lastc('B')).token, 5990, 'done');
-select pg_temp.check('reversão confirmada → reverted', (pg_temp.chg('B')).status = 'reverted' and (pg_temp.chg('B')).reverted_at is not null);
+select pg_temp.check('reversão confirmada → reverted e só então pending_plan limpo',
+  (pg_temp.chg('B')).status = 'reverted' and (pg_temp.chg('B')).reverted_at is not null and (pg_temp.sub('B')).pending_plan is null);
 select pg_temp.req('B', 'essencial');
 select pg_temp.check('depois de revertido, novo pedido é aceito', (pg_temp.last('B')).status = 'ok' and (pg_temp.last('B')).change_id <> (select change_id from r where tag = 'B' order by ctid limit 1));
 reset role;
@@ -176,6 +177,90 @@ select pg_temp.claim('D');
 select finish_plan_change_sync((pg_temp.chg('D')).id, (pg_temp.lastc('D')).token, 5990, 'done') as res \gset s1_
 select pg_temp.check('resultado com alvo antigo durante reversão → stale (registrado, sem efeito)',
   :'s1_res' = 'stale' and (pg_temp.chg('D')).status = 'reverting' and (pg_temp.chg('D')).sync_state = 'pending');
+reset role;
+
+-- ================================================================ correção: corrida reversão × pagamento × sincronização
+insert into auth.users values
+  ('00000000-0000-0000-0000-0000000005c1', '{"business_name":"Plano R"}'),
+  ('00000000-0000-0000-0000-0000000005c2', '{"business_name":"Plano S"}');
+do $$
+declare t text;
+begin
+  foreach t in array array['R', 'S'] loop
+    insert into billing_subscriptions (business_id, provider, plan, provider_customer_id, provider_subscription_id, status, linked_at)
+    values (pg_temp.biz(t), 'asaas', 'profissional', 'cus_pc_' || t, 'sub_pc_' || t, 'active', now());
+    update subscriptions set status = 'active', plan = 'profissional', billing_provider = 'asaas', provider_customer_id = 'cus_pc_' || t,
+           provider_subscription_id = 'sub_pc_' || t, current_period_start = sp_midnight('2027-01-10'), current_period_end = sp_midnight('2027-02-10')
+     where business_id = pg_temp.biz(t);
+  end loop;
+end $$;
+create function pg_temp.pay(tag text, pay_id text) returns text language sql as $$
+  select apply_payment_event('asaas', 'confirmed', $2, pg_temp.biz($1), 'subscription', 'essencial', 2990, null,
+                             '2027-02-10', '2027-03-10', 'sub_pc_' || $1) $$;
+
+-- S: recusa e timeout na reversão preservam o pending_plan
+set role service_role;
+select pg_temp.req('S', 'essencial');
+select pg_temp.claim('S');
+select finish_plan_change_sync((pg_temp.chg('S')).id, (pg_temp.lastc('S')).token, 2990, 'done');
+select revert_plan_change(pg_temp.biz('S'), (pg_temp.chg('S')).id);
+select pg_temp.claim('S');
+select finish_plan_change_sync((pg_temp.chg('S')).id, (pg_temp.lastc('S')).token, 5990, 'uncertain', 'uncertain');
+select pg_temp.check('timeout na reversão: continua reverting/pending e pending_plan preservado',
+  (pg_temp.chg('S')).status = 'reverting' and (pg_temp.chg('S')).sync_state = 'pending' and (pg_temp.sub('S')).pending_plan = 'essencial');
+select pg_temp.claim('S');
+select finish_plan_change_sync((pg_temp.chg('S')).id, (pg_temp.lastc('S')).token, 5990, 'refused', 'rejected (HTTP 400)');
+select pg_temp.check('recusa na reversão: failed e pending_plan preservado',
+  (pg_temp.chg('S')).status = 'reverting' and (pg_temp.chg('S')).sync_state = 'failed' and (pg_temp.sub('S')).pending_plan = 'essencial');
+-- pagamento do novo valor depois da reversão recusada: aceito, com franquia
+select pg_temp.pay('S', 'pay_pc_S_new') as res \gset p0_
+select pg_temp.check('pagamento após reversão recusada → applied com franquia (não reconcile_unexpected_plan)',
+  :'p0_res' = 'applied' and (pg_temp.sub('S')).plan = 'essencial'
+  and exists (select 1 from credit_grants g join payments p on p.id = g.payment_id where p.provider_payment_id = 'pay_pc_S_new' and g.quantity = 20));
+select pg_temp.check('pedido em reverting vira applied; nova sincronização com o valor aplicado pendente',
+  (pg_temp.chg('S')).status = 'applied' and (pg_temp.chg('S')).sync_state = 'pending');
+reset role;
+
+-- R: pagamento confirmado durante a reversão em andamento (PUT antigo já enviado)
+set role service_role;
+select pg_temp.req('R', 'essencial');
+select pg_temp.claim('R');
+select finish_plan_change_sync((pg_temp.chg('R')).id, (pg_temp.lastc('R')).token, 2990, 'done');
+select revert_plan_change(pg_temp.biz('R'), (pg_temp.chg('R')).id);
+select pg_temp.claim('R'); -- reversão reserva e "envia" o PUT do valor antigo (5990)
+reset role;
+create temp table rev_tok as select (pg_temp.lastc('R')).token as t, (pg_temp.chg('R')).sync_locked_until as lu;
+grant all on rev_tok to service_role;
+set role service_role;
+select pg_temp.pay('R', 'pay_pc_R_new') as res \gset p1_
+select pg_temp.check('pagamento durante a reversão → applied com franquia, plano aplicado, pending_plan limpo pela C3',
+  :'p1_res' = 'applied' and (pg_temp.sub('R')).plan = 'essencial' and (pg_temp.sub('R')).pending_plan is null
+  and exists (select 1 from credit_grants g join payments p on p.id = g.payment_id where p.provider_payment_id = 'pay_pc_R_new'));
+select pg_temp.check('pedido reverting → applied; token da reversão invalidado; prazo da reserva antiga mantido; sincronização pendente',
+  (pg_temp.chg('R')).status = 'applied' and (pg_temp.chg('R')).sync_token is null
+  and (pg_temp.chg('R')).sync_locked_until = (select lu from rev_tok) and (pg_temp.chg('R')).sync_state = 'pending');
+select pg_temp.check('resultado atrasado da reversão (done) → lost, estado novo intacto',
+  finish_plan_change_sync((pg_temp.chg('R')).id, (select t from rev_tok), 5990, 'done') = 'lost'
+  and (pg_temp.chg('R')).status = 'applied' and (pg_temp.sub('R')).pending_plan is null);
+select pg_temp.claim('R');
+select pg_temp.check('nova sincronização espera o PUT antigo: reserva antiga ainda vigente → in_progress', (pg_temp.lastc('R')).status = 'in_progress');
+reset role;
+update subscription_plan_changes set sync_locked_until = now() - interval '1 second' where business_id = pg_temp.biz('R');
+set role service_role;
+select pg_temp.claim('R');
+select pg_temp.check('prazo vencido: nova sincronização com o valor do plano aplicado (apply 2990)',
+  (pg_temp.lastc('R')).status = 'claimed' and (pg_temp.lastc('R')).kind = 'apply' and (pg_temp.lastc('R')).target = 2990);
+select pg_temp.req('R', 'profissional', true);
+select pg_temp.check('novo pedido bloqueado enquanto a sincronização do aplicado não confirma → change_pending',
+  (pg_temp.last('R')).status = 'change_pending' and (pg_temp.last('R')).change_id = (pg_temp.chg('R')).id);
+select finish_plan_change_sync((pg_temp.chg('R')).id, (pg_temp.lastc('R')).token, 2990, 'done') as res \gset f9_
+select pg_temp.check('sincronização do aplicado confirmada → applied/done; pending_plan não mexido',
+  :'f9_res' = 'recorded' and (pg_temp.chg('R')).status = 'applied' and (pg_temp.chg('R')).sync_state = 'done' and (pg_temp.sub('R')).pending_plan is null);
+select pg_temp.claim('R');
+select pg_temp.check('repetição: nada a sincronizar; operações registradas sem duplicar', (pg_temp.lastc('R')).status = 'nothing'
+  and (select array_agg(kind || ':' || outcome order by o.id) from subscription_plan_change_ops o where o.change_id = (pg_temp.chg('R')).id)
+      = array['apply:done', 'apply:done']); -- resultado atrasado da reversão (lost) não grava nada
+select pg_temp.check('pagamento repetido → duplicate, sem nova franquia', pg_temp.pay('R', 'pay_pc_R_new') = 'duplicate');
 reset role;
 
 -- ---------------------------------------------------------------- permissões

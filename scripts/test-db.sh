@@ -212,3 +212,51 @@ ATTEMPTS=$($PSQL -c "select string_agg(distinct attempts::text, ',') from webhoo
 echo "processador 1: $Q1 | processador 2: $Q2 | attempts: $ATTEMPTS"
 if [ "$BOTH" != "6" ] || [ "$UNIQUE" != "6" ] || [ "$ATTEMPTS" != "1" ]; then echo "FALHA: evento reservado por dois processadores"; exit 1; fi
 echo "OK: reservas concorrentes disjuntas"
+
+# ---------------------------------------------------------------------------
+# Corrida na troca de plano (C4b-1): reversão × pagamento do novo valor × finalização da sincronização
+# ---------------------------------------------------------------------------
+echo "== corrida reversão × pagamento × sincronização"
+$PSQL >/dev/null <<'SQL'
+insert into auth.users values ('00000000-0000-0000-0000-0000000005d1', '{"business_name":"Corrida Plano"}');
+insert into billing_subscriptions (business_id, provider, plan, provider_customer_id, provider_subscription_id, status, linked_at)
+select id, 'asaas', 'profissional', 'cus_race_pc', 'sub_race_pc', 'active', now() from businesses where name = 'Corrida Plano';
+update subscriptions set status = 'active', plan = 'profissional', billing_provider = 'asaas', provider_customer_id = 'cus_race_pc',
+       provider_subscription_id = 'sub_race_pc', current_period_start = sp_midnight('2027-01-10'), current_period_end = sp_midnight('2027-02-10')
+ where business_id = (select id from businesses where name = 'Corrida Plano');
+create table race_pc (k text primary key, v text);
+select request_plan_change((select id from businesses where name = 'Corrida Plano'), 'essencial');
+insert into race_pc select 'chg', id::text from subscription_plan_changes where business_id = (select id from businesses where name = 'Corrida Plano');
+insert into race_pc select 'tok1', sync_token::text from claim_plan_change_sync((select v::uuid from race_pc where k = 'chg'));
+select finish_plan_change_sync((select v::uuid from race_pc where k = 'chg'), (select v::uuid from race_pc where k = 'tok1'), 2990, 'done');
+SQL
+BIZ="(select id from businesses where name = 'Corrida Plano')"
+CHG="(select v::uuid from race_pc where k = 'chg')"
+# Sessão 1: reversão + reserva da sincronização de reversão, segurando a transação por 2 s.
+$PSQL -c "begin; select revert_plan_change($BIZ, $CHG); insert into race_pc select 'tok_rev', sync_token::text from claim_plan_change_sync($CHG); select pg_sleep(2); commit;" > "$DATA/r1.out" &
+R1=$!
+sleep 0.7
+# Sessão 2: pagamento do novo valor (espera a trava de subscriptions da sessão 1).
+$PSQL -c "select apply_payment_event('asaas', 'confirmed', 'pay_race_pc', $BIZ, 'subscription', 'essencial', 2990, null, '2027-02-10', '2027-03-10', 'sub_race_pc')" > "$DATA/r2.out" &
+R2=$!
+wait $R1
+# Sessão 3: resultado da sincronização de reversão (PUT antigo) chega enquanto/depois do pagamento.
+$PSQL -c "select finish_plan_change_sync($CHG, (select v::uuid from race_pc where k = 'tok_rev'), 5990, 'done')" > "$DATA/r3.out" &
+R3=$!
+wait $R2; wait $R3
+PAYRES=$(head -1 "$DATA/r2.out"); FIN=$(head -1 "$DATA/r3.out")
+STATE=$($PSQL -c "select c.status || '/' || c.sync_state || '/' || coalesce(s.pending_plan::text, '-') || '/' || s.plan
+                    from subscription_plan_changes c join subscriptions s on s.business_id = c.business_id where c.id = $CHG")
+GRANTS=$($PSQL -c "select count(*) from credit_grants g join payments p on p.id = g.payment_id where p.provider_payment_id = 'pay_race_pc'")
+echo "pagamento: $PAYRES | resultado da reversão: $FIN | pedido/sinc/pending/plano: $STATE | franquias: $GRANTS"
+# Qualquer ordem válida: o pagamento do novo valor é aplicado com franquia e o plano aplicado prevalece.
+# Se a finalização da reversão rodou antes do pagamento, ela concluiu (recorded) e o pagamento ainda é aceito? Não:
+# a sessão 3 só roda depois da sessão 1; o pagamento (sessão 2) pode vencer ou perder para ela.
+case "$FIN" in
+  lost) # pagamento venceu: reversão superada
+    [ "$PAYRES" = "applied" ] && [ "$GRANTS" = "1" ] && [ "$STATE" = "applied/pending/-/essencial" ] || { echo "FALHA: corrida (pagamento venceu)"; exit 1; } ;;
+  recorded) # reversão confirmada antes do pagamento: pending_plan limpo; pagamento do novo valor vai para conciliação
+    [ "$STATE" = "reverted/done/-/profissional" ] && [ "$PAYRES" = "reconcile_unexpected_plan" ] || { echo "FALHA: corrida (reversão venceu)"; exit 1; } ;;
+  *) echo "FALHA: resultado inesperado da reversão: $FIN"; exit 1 ;;
+esac
+echo "OK: corrida reversão × pagamento × sincronização consistente"

@@ -209,8 +209,32 @@ chama `recoverBillingEvents` (`lib/billing/recover-events.ts`): lotes de 25 por 
   (nova tentativa manual: `retry_plan_change_sync`). Cada tentativa fica em `subscription_plan_change_ops`.
 - Repetir o mesmo pedido devolve `duplicate` e só sincroniza o que ainda não foi confirmado.
 - `revertPlanChange`: só enquanto nenhuma cobrança com o novo valor foi paga — conferido no Asaas (mesmo antes do
-  evento chegar) e no banco; limpa `pending_plan` e devolve o valor anterior pelo mesmo mecanismo de sincronização.
+  evento chegar) e no banco; devolve o valor anterior pelo mesmo mecanismo de sincronização.
+- **Reversão × pagamento × sincronização** (migração `20261212000100_plan_change_revert_fix.sql`):
+  - o `pending_plan` **não** é limpo ao iniciar a reversão: o novo plano continua aceito até o Asaas confirmar o
+    valor anterior; só `finish_plan_change_sync` com `done` limpa (travando `subscriptions` antes do pedido);
+  - a confirmação da reversão falha (`mismatch`) se houver cobrança futura (vencimento a partir do fim do período
+    vigente) já paga com o novo valor;
+  - pagamento do novo valor durante a reversão (ou depois de reversão recusada/incerta) é aplicado com franquia: o
+    trigger marca o pedido `applied`, invalida o token da reversão e agenda nova sincronização com o valor do plano
+    aplicado;
+  - efeito externo: o `PUT` da reversão pode já ter sido enviado. O prazo da reserva antiga é mantido, então a nova
+    sincronização só é reservada depois dele (`in_progress` até lá) e reescreve e confere por leitura o valor do
+    plano aplicado. Enquanto essa sincronização não confirmar, um novo pedido recebe `change_pending`.
 - Pendente: não há job que retome sincronizações pendentes; a repetição é feita chamando `syncPlanChange`.
+
+### Recusa definitiva ao aplicar a troca (recuperação manual)
+
+Uma recusa comprovada do Asaas (400 com erros de validação, 401/403) deixa o pedido em `requested` com
+`sync_state = 'failed'` e o `pending_plan` gravado. O Asaas continua cobrando o valor anterior (aceito como plano
+atual), mas o pedido em aberto bloqueia novos pedidos (`change_pending`).
+
+1. Identificar: `select id, business_id, from_plan, to_plan, last_sync_error, created_at from subscription_plan_changes
+   where status = 'requested' and sync_state = 'failed';` (detalhes em `subscription_plan_change_ops`).
+2. Corrigir a causa no Asaas (ex.: forma de pagamento, tokenização) e, se a troca ainda for desejada:
+   `select retry_plan_change_sync('<id>');` e chamar `syncPlanChange` (o mesmo `PUT` idempotente + leitura).
+3. Se a troca não for mais possível: reverter (`revertPlanChange`), que devolve o valor anterior, confirma por leitura e
+   só então limpa o `pending_plan` — liberando novos pedidos.
 
 ## Conciliação de checkout `unconfirmed` (procedimento do operador)
 

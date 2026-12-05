@@ -106,9 +106,17 @@ export async function syncPlanChange(admin: AdminClient, provider: () => Billing
   const subscriptionId = claim.provider_subscription_id!;
   const target = claim.target_cents!;
 
+  // Reversão: uma cobrança FUTURA já paga com o novo valor impede a confirmação (o pagamento ainda vai chegar e o
+  // novo plano precisa continuar aceito; o trigger então aplica o plano e agenda a sincronização correta).
+  let paidGuard: { newPriceCents: number; fromDate: string } | null = null;
+
   let outcome: "done" | "uncertain" | "unavailable" | "refused" | "mismatch";
   let detail: string | null = null;
   try {
+    if (claim.kind === "revert") {
+      paidGuard = await revertGuard(admin, changeId);
+      if (!paidGuard) throw new Error("dados da reversão indisponíveis"); // registrado como unavailable; nada enviado
+    }
     const billing = provider();
     try {
       await billing.updateSubscription(subscriptionId, { amountCents: target, updatePendingCharges: true });
@@ -116,8 +124,10 @@ export async function syncPlanChange(admin: AdminClient, provider: () => Billing
       if (isDefiniteRefusal(e)) throw e;
       detail = `updateSubscription: ${technical(e)}`; // incerto: confirmar pela leitura antes de qualquer conclusão
     }
-    outcome = (await confirmed(billing, subscriptionId, target)) ? "done" : detail ? "uncertain" : "mismatch";
-    if (outcome === "mismatch") detail = "valor no provedor ainda diferente do alvo após a atualização";
+    const check = await confirmed(billing, subscriptionId, target, paidGuard);
+    outcome = check === "ok" ? "done" : detail ? "uncertain" : "mismatch";
+    if (check === "new_value_paid") detail = "cobrança futura com o novo valor já paga; reversão não confirmada";
+    else if (outcome === "mismatch") detail = "valor no provedor ainda diferente do alvo após a atualização";
   } catch (e) {
     outcome = isDefiniteRefusal(e) ? "refused" : "unavailable";
     detail = technical(e);
@@ -176,12 +186,33 @@ export async function revertPlanChange(
 }
 
 /** Confirmação por leitura: valor da assinatura e de todas as cobranças pendentes/vencidas = alvo (pagas ignoradas). */
-async function confirmed(billing: BillingProvider, subscriptionId: string, target: number): Promise<boolean> {
+async function confirmed(
+  billing: BillingProvider,
+  subscriptionId: string,
+  target: number,
+  paidGuard: { newPriceCents: number; fromDate: string } | null,
+): Promise<"ok" | "different" | "new_value_paid"> {
   const subscription = await billing.getSubscription(subscriptionId);
-  if (subscription.amountCents !== target) return false;
+  if (subscription.amountCents !== target) return "different";
   const charges = await billing.listSubscriptionCharges(subscriptionId);
-  return charges.filter((c) => !c.deleted && OPEN.has(c.status)).every((c) => c.amountCents === target);
+  if (
+    paidGuard &&
+    charges.some((c) => !c.deleted && PAID.has(c.status) && c.amountCents === paidGuard.newPriceCents && c.dueDate >= paidGuard.fromDate)
+  ) {
+    return "new_value_paid";
+  }
+  return charges.filter((c) => !c.deleted && OPEN.has(c.status)).every((c) => c.amountCents === target) ? "ok" : "different";
 }
+
+/** Novo preço do pedido e início do próximo ciclo (data SP do fim do período vigente): cobranças a partir daí. */
+async function revertGuard(admin: AdminClient, changeId: string): Promise<{ newPriceCents: number; fromDate: string } | null> {
+  const { data: change } = await admin.from("subscription_plan_changes").select("business_id, to_price_cents").eq("id", changeId).maybeSingle();
+  if (!change) return null;
+  const { data: sub } = await admin.from("subscriptions").select("current_period_end").eq("business_id", change.business_id).maybeSingle();
+  if (!sub?.current_period_end) return null;
+  return { newPriceCents: change.to_price_cents, fromDate: SP_DATE.format(new Date(sub.current_period_end)) };
+}
+const SP_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" });
 
 /** Só HTTP 400 com erros de validação do provedor e 401/403 comprovam que nada mudou (mesmo critério da C4a). */
 function isDefiniteRefusal(e: unknown): e is BillingError {
