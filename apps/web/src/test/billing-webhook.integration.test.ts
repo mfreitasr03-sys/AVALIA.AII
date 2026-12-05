@@ -243,7 +243,7 @@ describeIfDb("webhook Asaas: rota → fila → apply_payment_event", () => {
   });
 
   it("cartão: CONFIRMED concede; RECEIVED do mesmo pagamento (outro evento) não duplica", async () => {
-    const pack = { id: "pay_PK1", value: 8, billingType: "CREDIT_CARD", dueDate: D1, externalReference: `pack:${businessId}:compra1` };
+    const pack = { id: "pay_PK1", value: 8, billingType: "CREDIT_CARD", dueDate: D1, externalReference: `pack:${businessId}:00000000-0000-4000-8000-000000000001` };
     expect((await webhook(asaasBody("evt_PK1_conf", "PAYMENT_CONFIRMED", pack))).body).toMatchObject({ processed: true, result: "applied" });
     expect((await webhook(asaasBody("evt_PK1_recv", "PAYMENT_RECEIVED", pack))).body).toMatchObject({ processed: true, result: "duplicate" });
     expect(await count("select 1 from credit_grants g join payments p on p.id = g.payment_id where p.provider_payment_id = 'pay_PK1'")).toBe(1);
@@ -262,7 +262,7 @@ describeIfDb("webhook Asaas: rota → fila → apply_payment_event", () => {
       second: "2-digit",
     }).format(new Date(Date.now() - 3_600_000)); // "YYYY-MM-DD HH:mm:ss", uma hora atrás
     const body = {
-      ...asaasBody("evt_PK2", "PAYMENT_RECEIVED", { id: "pay_PK2", value: 8, dueDate: D1, externalReference: `pack:${businessId}:compra2` }),
+      ...asaasBody("evt_PK2", "PAYMENT_RECEIVED", { id: "pay_PK2", value: 8, dueDate: D1, externalReference: `pack:${businessId}:00000000-0000-4000-8000-000000000002` }),
       dateCreated: local,
     };
     expect((await webhook(body)).body).toMatchObject({ result: "applied" });
@@ -274,7 +274,7 @@ describeIfDb("webhook Asaas: rota → fila → apply_payment_event", () => {
   });
 
   it("fora de ordem: estorno antes da confirmação não concede depois", async () => {
-    const pack = { id: "pay_PK3", value: 8, dueDate: D1, externalReference: `pack:${businessId}:compra3` };
+    const pack = { id: "pay_PK3", value: 8, dueDate: D1, externalReference: `pack:${businessId}:00000000-0000-4000-8000-000000000003` };
     expect((await webhook(asaasBody("evt_PK3_ref", "PAYMENT_REFUNDED", pack))).body).toMatchObject({ result: "reconcile_refund_without_confirmation" });
     expect((await webhook(asaasBody("evt_PK3_recv", "PAYMENT_RECEIVED", pack))).body).toMatchObject({ result: "ignored_stale" });
     expect(await count("select 1 from credit_grants g join payments p on p.id = g.payment_id where p.provider_payment_id = 'pay_PK3'")).toBe(0);
@@ -282,7 +282,7 @@ describeIfDb("webhook Asaas: rota → fila → apply_payment_event", () => {
 
   it("reembolso parcial e disputa: conciliação, sem alterar créditos", async () => {
     const before = await sql("select id, remaining from credit_grants where business_id = $1 order by id", [businessId]);
-    const pack = { id: "pay_PK1", value: 8, billingType: "CREDIT_CARD", dueDate: D1, externalReference: `pack:${businessId}:compra1` };
+    const pack = { id: "pay_PK1", value: 8, billingType: "CREDIT_CARD", dueDate: D1, externalReference: `pack:${businessId}:00000000-0000-4000-8000-000000000001` };
     expect((await webhook(asaasBody("evt_PK1_partial", "PAYMENT_PARTIALLY_REFUNDED", pack))).body).toMatchObject({ result: "reconcile_partial_refund" });
     expect((await webhook(asaasBody("evt_PK1_cb", "PAYMENT_CHARGEBACK_REQUESTED", pack))).body).toMatchObject({ result: "reconcile_dispute_requested" });
     expect(await sql("select id, remaining from credit_grants where business_id = $1 order by id", [businessId])).toEqual(before);
@@ -312,7 +312,7 @@ describeIfDb("webhook Asaas: rota → fila → apply_payment_event", () => {
   });
 
   it("cliente diferente do vinculado: rejected_customer_mismatch, sem crédito", async () => {
-    const res = await webhook(asaasBody("evt_wrong_customer", "PAYMENT_RECEIVED", { id: "pay_PK9", customer: "cus_OUTRO", value: 8, dueDate: D1, externalReference: `pack:${businessId}:compra9` }));
+    const res = await webhook(asaasBody("evt_wrong_customer", "PAYMENT_RECEIVED", { id: "pay_PK9", customer: "cus_OUTRO", value: 8, dueDate: D1, externalReference: `pack:${businessId}:00000000-0000-4000-8000-000000000009` }));
     expect(res.body).toMatchObject({ processed: true, result: "rejected_customer_mismatch" });
     expect(await count("select 1 from payments where provider_payment_id = 'pay_PK9'")).toBe(0);
   });
@@ -341,7 +341,7 @@ describeIfDb("webhook Asaas: rota → fila → apply_payment_event", () => {
   });
 
   it("lock token: evento reservado por outro processador não é concluído nem liberado pelo webhook", async () => {
-    const pack = { id: "pay_PK4", value: 8, dueDate: D1, externalReference: `pack:${businessId}:compra4` };
+    const pack = { id: "pay_PK4", value: 8, dueDate: D1, externalReference: `pack:${businessId}:00000000-0000-4000-8000-000000000004` };
     // Outro processador (ex.: job) reserva os pendentes primeiro e ainda está trabalhando.
     await sql(
       `insert into webhook_events (provider, external_id, event_type, payload)
@@ -349,7 +349,7 @@ describeIfDb("webhook Asaas: rota → fila → apply_payment_event", () => {
       [
         JSON.stringify({
           kind: "financial", action: "confirmed", reason: null, payment_id: "pay_PK4", customer_id: "cus_W1", subscription_id: null,
-          method: "pix", amount_cents: 800, due_date: D1, original_due_date: null, external_reference: `pack:${businessId}:compra4`, occurred_at: null,
+          method: "pix", amount_cents: 800, due_date: D1, original_due_date: null, external_reference: `pack:${businessId}:00000000-0000-4000-8000-000000000004`, occurred_at: null,
         }),
       ],
     );

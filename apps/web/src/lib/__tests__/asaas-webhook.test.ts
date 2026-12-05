@@ -62,7 +62,7 @@ describe("toEventMetadata", () => {
   });
 
   it("externalReference só no formato de referência; texto livre e data inválida viram null", () => {
-    const pack = "pack:8d7f6c1e-2b3a-4c5d-9e0f-1a2b3c4d5e6f:compra_1";
+    const pack = "pack:8d7f6c1e-2b3a-4c5d-9e0f-1a2b3c4d5e6f:9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d";
     expect(toEventMetadata(event("PAYMENT_RECEIVED", { externalReference: pack }))?.external_reference).toBe(pack);
     expect(toEventMetadata(event("PAYMENT_RECEIVED", { externalReference: "pack:abc:1" }))?.external_reference).toBeNull();
     expect(toEventMetadata(event("PAYMENT_RECEIVED", { externalReference: "Ana Souza 123.456.789-09" }))?.external_reference).toBeNull();
@@ -101,7 +101,8 @@ describe("catálogo e referências", () => {
 
   it("referência de pacote: pack:<uuid do negócio>:<id da compra>", () => {
     const biz = "8d7f6c1e-2b3a-4c5d-9e0f-1a2b3c4d5e6f";
-    expect(businessFromPackReference(`pack:${biz}:compra_1`)).toBe(biz);
+    expect(businessFromPackReference(`pack:${biz}:9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d`)).toBe(biz);
+    expect(businessFromPackReference(`pack:${biz}:compra_1`)).toBeNull();
     for (const ref of [null, "pack:nao-uuid:1", `pack:${biz}`, `${biz}`, `pack:${biz}:x y`]) {
       expect(businessFromPackReference(ref)).toBeNull();
     }
@@ -110,10 +111,9 @@ describe("catálogo e referências", () => {
 
 describe("safeExternalReference: só formatos gerados pelo produto", () => {
   const biz = "8d7f6c1e-2b3a-4c5d-9e0f-1a2b3c4d5e6f";
-  it("aceita uuid (assinatura) e pack:<uuid do negócio>:<id da compra>", () => {
+  it("aceita uuid (assinatura) e pack:<uuid do negócio>:<uuid da compra>", () => {
     expect(safeExternalReference(biz)).toBe(biz);
-    expect(safeExternalReference(`pack:${biz}:compra_1`)).toBe(`pack:${biz}:compra_1`);
-    expect(safeExternalReference(`pack:${biz}:${"a".repeat(64)}`)).toBe(`pack:${biz}:${"a".repeat(64)}`);
+    expect(safeExternalReference(`pack:${biz}:9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d`)).toBe(`pack:${biz}:9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d`);
   });
 
   it.each([
@@ -126,7 +126,10 @@ describe("safeExternalReference: só formatos gerados pelo produto", () => {
     ["pack sem uuid", "pack:abc:1"],
     ["pack com uuid maiúsculo", `pack:${biz.toUpperCase()}:1`],
     ["pack com espaço", `pack:${biz}:x y`],
-    ["pack com id longo", `pack:${biz}:${"a".repeat(65)}`],
+    ["pack com purchase_id não uuid", `pack:${biz}:compra_1`],
+    ["pack com CPF como purchase_id", `pack:${biz}:12345678909`],
+    ["pack com telefone como purchase_id", `pack:${biz}:5521999991234`],
+    ["pack com purchase_id maiúsculo", `pack:${biz}:9A1B2C3D-4E5F-4A6B-8C7D-0E1F2A3B4C5D`],
     ["uuid incompleto", biz.slice(0, 30)],
     ["uuid com sufixo", `${biz}:extra`],
     ["prefixo desconhecido", `sub:${biz}`],

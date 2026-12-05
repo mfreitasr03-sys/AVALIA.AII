@@ -10,11 +10,12 @@ import type { NormalizedAsaasEvent } from "./asaas-events";
 // ---------------------------------------------------------------------------
 
 /**
- * Só referências nos formatos que o próprio Anota.Ai gera: uuid (assinatura) ou pack:<business_id>:<compra>.
+ * Só referências nos formatos que o próprio Anota.Ai gera: uuid (assinatura) ou pack:<business_id>:<purchase_id>,
+ * com os dois identificadores em uuid (gerados pelo servidor; nunca informados pelo usuário).
  * Qualquer outro valor (texto livre, CPF, telefone, formatos incompletos) é guardado como null.
  */
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-const PACK_REFERENCE = new RegExp(`^pack:(${UUID}):[A-Za-z0-9_-]{1,64}$`);
+const PACK_REFERENCE = new RegExp(`^pack:(${UUID}):${UUID}$`);
 const UUID_REFERENCE = new RegExp(`^${UUID}$`);
 export function safeExternalReference(reference: string | null): string | null {
   return reference && (UUID_REFERENCE.test(reference) || PACK_REFERENCE.test(reference)) ? reference : null;
@@ -115,7 +116,7 @@ export function packForAmount(amountCents: number): { plan: Plan; credits: numbe
   return match.length === 1 ? { plan: match[0]!, credits: PLANS[match[0]!].pack.credits } : null;
 }
 
-/** Pacote: externalReference "pack:<business_id uuid>:<id da compra>" (convenção a ser usada pela C4). */
+/** Pacote: externalReference "pack:<business_id uuid>:<purchase_id uuid>" (a C4 gera o purchase_id no servidor). */
 export function businessFromPackReference(reference: string | null): string | null {
   return reference?.match(PACK_REFERENCE)?.[1] ?? null;
 }

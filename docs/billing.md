@@ -112,7 +112,7 @@ trabalha só com os metadados gravados — qualquer evento pendente pode ser ret
     removida ou a listagem vazia/404; o ciclo de um pagamento nunca muda;
   - pagamento **novo**: início = `originalDueDate` (ou `dueDate`) desta cobrança; fim = menor vencimento de outra
     cobrança já gerada e não removida da assinatura (`listSubscriptionCharges`). Sem ela, o evento fica pendente.
-- `externalReference` só é guardado nos formatos gerados pelo produto (uuid ou `pack:<business_id>:<id da compra>`);
+- `externalReference` só é guardado nos formatos gerados pelo produto (uuid ou `pack:<business_id>:<purchase_id>` (dois uuids gerados pelo servidor));
   qualquer outro valor (texto livre, CPF, telefone, formatos incompletos) vira `null`.
 - `dateCreated` do Asaas (sem fuso) é convertido explicitamente como hora de `America/Sao_Paulo`
   (`saoPauloLocalToIso`); formato inválido → `null` (o banco usa o horário do processamento).
