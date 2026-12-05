@@ -204,7 +204,7 @@ describe("registro mínimo de webhooks (LGPD)", () => {
     expect(toWebhookRecord(received("SAIR", { fromMe: true }))).toBeNull();
     expect(toWebhookRecord(received("SAIR", { isGroup: true }))).toBeNull();
     expect(toWebhookRecord(received("SAIR", { phone: "81896604192873@lid" }))).toBeNull();
-    expect(isOptOutRequest(received("SAIR"))).toBe(true);
+    expect(isOptOutRequest(received("SAIR") as Parameters<typeof isOptOutRequest>[0])).toBe(true);
   });
 
   it("status de entrega guarda só ids e status (mesma chave de idempotência)", () => {

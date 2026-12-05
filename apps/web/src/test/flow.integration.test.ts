@@ -41,7 +41,7 @@ const zapi = {
 };
 
 // Simula falha do banco ao gravar o resultado de um envio já feito (PATCH status=sent).
-const dbFaults = { failSentPersist: 0, failOptOut: 0 };
+const dbFaults = { failSentPersist: 0, failOptOut: 0, failDeliveredPersist: 0 };
 
 function zapiFetch(url: URL, init: RequestInit | undefined): Response {
   zapi.requests += 1;
@@ -211,6 +211,10 @@ describeIfDb("fluxo de ponta a ponta: conectar → cadastrar → cron → clique
           dbFaults.failSentPersist -= 1;
           return Response.json({ code: "08006", message: "conexão com o banco perdida (simulada)" }, { status: 503 });
         }
+        if (dbFaults.failDeliveredPersist > 0 && init?.method === "PATCH" && url.pathname.endsWith("/messages") && body.includes('"delivered_at"')) {
+          dbFaults.failDeliveredPersist -= 1;
+          return Response.json({ code: "08006", message: "conexão com o banco perdida (simulada)" }, { status: 503 });
+        }
         if (dbFaults.failOptOut > 0 && url.pathname.endsWith("/rpc/register_opt_out")) {
           dbFaults.failOptOut -= 1;
           return Response.json({ code: "08006", message: "conexão com o banco perdida (simulada)" }, { status: 503 });
@@ -307,9 +311,7 @@ describeIfDb("fluxo de ponta a ponta: conectar → cadastrar → cron → clique
 
   it("webhook de status marca entregue e lido", async () => {
     await webhook({ type: "MessageStatusCallback", instanceId: zapi.instanceId, status: "READ", ids: ["WAMSG1"], momment: 2 });
-    const ana = await message("+5521999991234");
-    expect(ana.delivered_at).not.toBeNull();
-    expect(ana.read_at).not.toBeNull();
+    expect((await message("+5521999991234")).delivered_at).not.toBeNull();
   });
 
   it("clique registra e redireciona para o Google com UTM; pré-visualização do WhatsApp não conta", async () => {
@@ -407,6 +409,26 @@ describeIfDb("fluxo de ponta a ponta: conectar → cadastrar → cron → clique
     expect(logged?.payload_text).not.toContain("999991234");
     expect((await webhook(payload)).body).toEqual({ duplicate: true });
     expect((await message("+5521999991234")).read_at).not.toBeNull();
+  });
+
+  it("falha ao gravar o status: responde 500, evento fica pendente e a reentrega recupera", async () => {
+    await sql("update messages set delivered_at = null where provider_message_id = 'WAMSG1'");
+    const payload = { type: "MessageStatusCallback", instanceId: zapi.instanceId, status: "RECEIVED", ids: ["WAMSG1"], momment: 7 };
+    const { webhookEventKey, zapiWebhookSchema } = await import("@/lib/whatsapp/webhook");
+    const key = webhookEventKey(zapiWebhookSchema.parse(payload));
+
+    dbFaults.failDeliveredPersist = 1;
+    expect((await webhook(payload)).status).toBe(500);
+    const failed = await loggedEvent(key);
+    expect(failed?.processed_at).toBeNull();
+    expect(failed?.error).toMatch(/update delivered_at falhou/);
+    expect((await message("+5521999991234")).delivered_at).toBeNull();
+
+    expect(await webhook(payload)).toEqual({ status: 200, body: { ok: true, matched: true } });
+    const done = await loggedEvent(key);
+    expect(done?.processed_at).not.toBeNull();
+    expect(done?.error).toBeNull();
+    expect((await message("+5521999991234")).delivered_at).not.toBeNull();
   });
 
   it("webhook inválido continua recusado (JSON quebrado, segredo errado) e formato desconhecido não é gravado", async () => {

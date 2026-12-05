@@ -105,19 +105,21 @@ async function handle(admin: AdminClient, connection: WhatsappConnectionRow, eve
       if (!update || event.ids.length === 0) return;
       const now = new Date().toISOString();
       // Entregue: só preenche se ainda não tinha. Lido: também marca como entregue.
-      await admin
+      const { error: deliveredError } = await admin
         .from("messages")
         .update({ delivered_at: now })
         .eq("business_id", businessId)
         .in("provider_message_id", event.ids)
         .is("delivered_at", null);
+      if (deliveredError) throw new Error(`update delivered_at falhou (${deliveredError.code ?? "sem código"})`);
       if (update === "read") {
-        await admin
+        const { error: readError } = await admin
           .from("messages")
           .update({ read_at: now })
           .eq("business_id", businessId)
           .in("provider_message_id", event.ids)
           .is("read_at", null);
+        if (readError) throw new Error(`update read_at falhou (${readError.code ?? "sem código"})`);
       }
       return;
     }
