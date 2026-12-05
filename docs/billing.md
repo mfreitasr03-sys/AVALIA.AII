@@ -187,8 +187,11 @@ chama `recoverBillingEvents` (`lib/billing/recover-events.ts`): lotes de 25 por 
 - Multa e juros: o contrato não envia esses campos (decisão: sem multa e juros); confirmar no sandbox que a conta não
   aplica padrão, porque o plano é identificado pelo valor exato.
 - Pagador: nome, CPF/CNPJ (normalizado para dígitos) e e-mail só vão ao Asaas; nunca são gravados nem registrados.
-- Fora da C4a: tela (C4b), troca de plano (C4c), cancelamento e reassinatura (C4d), pacotes (C4e), eventos de
-  assinaturas anteriores pelo histórico (C4f).
+- Fora da C4a (divisão aprovada depois dela): troca de plano (C4b-1, implementada); pedido e reversão do
+  cancelamento (C4b-2) e sua efetivação (C4b-3); expiração, tolerância e uso de pacotes após o fim da assinatura
+  (C4d); compra de pacotes (C4e); eventos de assinaturas anteriores pelo histórico (C4f). A reassinatura reutiliza o
+  cliente do Asaas e mantém o histórico; seus eventos tardios ficam na C4f. Tela de planos e de troca de plano:
+  decisão de produto em aberto, sem etapa atribuída.
 
 ## Troca de plano agendada (C4b-1)
 
