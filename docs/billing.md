@@ -99,3 +99,16 @@ Mapas de status e forma de pagamento só aceitam chaves próprias (`ownValue` / 
 Eventos relevantes exigem `payment.id`, `customer`, `billingType`, `value` (> 0) e `dueDate`; sem eles, o resultado é
 `{ ok: false, issues }` com só os caminhos dos campos (nunca os valores recebidos). Ordem e duplicidade são resolvidas
 no banco (`duplicate`, `ignored_stale`).
+
+## Webhook e fila (C3c)
+
+`POST /api/webhooks/asaas` (detalhes em `docs/api.md`) grava os eventos relevantes em `webhook_events` com
+`toEventMetadata` (só metadados) e chama `processPendingBillingEvents` (`lib/billing/process-events.ts`), que
+trabalha só com os metadados gravados — qualquer evento pendente pode ser retomado (C3d).
+
+- Ciclo da assinatura: início = `originalDueDate` (ou `dueDate`) desta cobrança; fim = menor vencimento de outra
+  cobrança já gerada e não removida da assinatura (`listSubscriptionCharges`). Sem ela, o evento fica pendente.
+- `dateCreated` do Asaas (sem fuso) é convertido explicitamente como hora de `America/Sao_Paulo`
+  (`saoPauloLocalToIso`); formato inválido → `null` (o banco usa o horário do processamento).
+- Resultados: `applied` / `duplicate` / `ignored_stale` / `reconcile_*` / `rejected_*` (de `apply_payment_event` ou
+  da resolução: `rejected_unknown_amount`, `rejected_customer_mismatch`, `rejected_invalid_metadata`).
