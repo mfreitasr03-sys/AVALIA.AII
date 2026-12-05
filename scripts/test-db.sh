@@ -46,6 +46,14 @@ if [ -f "$ROOT/supabase/tests/payments.sql" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Fila de eventos financeiros (C3a)
+# ---------------------------------------------------------------------------
+if [ -f "$ROOT/supabase/tests/billing_events.sql" ]; then
+  echo "== fila de eventos financeiros"
+  $PSQL -f "$ROOT/supabase/tests/billing_events.sql"
+fi
+
+# ---------------------------------------------------------------------------
 # Envio incerto: send_uncertain só sai com confirmação
 # ---------------------------------------------------------------------------
 if [ -f "$ROOT/supabase/tests/uncertain.sql" ]; then
@@ -167,3 +175,24 @@ pay_race pay_RACE_2 pay_RACE_3 "$C2"
 echo "mesmo ciclo, pagamentos diferentes: $P1 / $P2 | cotas: $(cycles)"
 if [ "$P1" != "applied" ] || [ "$P2" != "reconcile_duplicate_cycle" ] || [ "$(cycles)" != "2" ]; then echo "FALHA: ciclo com duas cotas"; exit 1; fi
 echo "OK: concessões concorrentes sem duplicidade"
+
+# ---------------------------------------------------------------------------
+# Corrida na fila de eventos: dois processadores reservam ao mesmo tempo
+# ---------------------------------------------------------------------------
+echo "== corrida na fila de eventos"
+$PSQL -c "insert into webhook_events (provider, external_id, event_type, payload, created_at)
+          select 'asaas', 'evt_race' || i, 'PAYMENT_RECEIVED', '{}', now() - interval '1 day' + make_interval(secs => i)
+            from generate_series(1, 6) i" >/dev/null
+# Processador 1 segura a transação da reserva por 2 s; o processador 2 reserva em paralelo (SKIP LOCKED).
+$PSQL -c "begin; select string_agg(external_id, ',' order by external_id) from claim_billing_events(3) where external_id like 'evt_race%'; select pg_sleep(2); commit;" > "$DATA/q1.out" &
+QPID=$!
+sleep 0.7
+Q2=$($PSQL -c "select string_agg(external_id, ',' order by external_id) from claim_billing_events(3) where external_id like 'evt_race%'")
+wait $QPID
+Q1=$(head -1 "$DATA/q1.out")
+BOTH=$(printf '%s\n%s\n' "$Q1" "$Q2" | tr ',' '\n' | grep -c .)
+UNIQUE=$(printf '%s\n%s\n' "$Q1" "$Q2" | tr ',' '\n' | grep . | sort -u | wc -l | tr -d ' ')
+ATTEMPTS=$($PSQL -c "select string_agg(distinct attempts::text, ',') from webhook_events where external_id like 'evt_race%'")
+echo "processador 1: $Q1 | processador 2: $Q2 | attempts: $ATTEMPTS"
+if [ "$BOTH" != "6" ] || [ "$UNIQUE" != "6" ] || [ "$ATTEMPTS" != "1" ]; then echo "FALHA: evento reservado por dois processadores"; exit 1; fi
+echo "OK: reservas concorrentes disjuntas"
