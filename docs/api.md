@@ -61,6 +61,8 @@ Em `src/app/(app)/onboarding/actions.ts`. Todas validam com Zod, checam a ordem 
 
 Credenciais: Server Action `saveWhatsappCredentials` em `src/app/(app)/configuracoes/actions.ts` (RPC `connect_whatsapp`).
 
+Excluir conta: Server Action `deleteAccount` em `src/app/(app)/configuracoes/actions.ts` (E2) — só marca `businesses.deleted_at` (nada é apagado na hora); a purga definitiva é da função `purge_deleted_accounts()` 30 dias depois (ver a tabela de jobs e `docs/data-model.md`).
+
 ## Clientes e atendimentos (implementado como Server Actions)
 
 Em `src/app/(app)/clientes/actions.ts`:
@@ -139,6 +141,7 @@ Implementado: `GET|POST /api/jobs/subscription-lifecycle` com `Authorization: Be
 | Avaliações | diário, 6h | `/api/jobs/reviews` (planejado, não implementado) | Grava `review_snapshots` (RN-15) |
 | Trial | diário, 9h | `/api/jobs/trial` (planejado, não implementado) | Só os avisos dos dias 5 e 7 — marcar `expired` (RN-16) é do job de ciclo de vida (C4d, implementado) |
 | Retenção de cliques | diário, 3h17 (Brasília) | pg_cron → `purge_click_events()` (implementado; `supabase/cron/schedule-cleanup.sql`) | Apaga `click_events` com mais de 90 dias (LGPD) |
-| Limpeza | diário, 3h | `/api/jobs/cleanup` (planejado) | `skipped_stale` (> 72h) e contas excluídas há 30 dias |
+| Limpeza de descartadas | diário, 3h27 (Brasília) | pg_cron → `purge_stale_messages()` (implementado, E2; `supabase/cron/schedule-cleanup.sql`) | Apaga mensagens em `skipped_stale` com mais de 90 dias (LGPD) — sem rota HTTP: é função pura de banco, como a retenção de cliques |
+| Purga de contas | diário, 3h37 (Brasília) | pg_cron → `purge_deleted_accounts()` (implementado, E2; `supabase/cron/schedule-cleanup.sql`) | Contas excluídas há mais de 30 dias: apaga os dados pessoais, anonimiza a linha do negócio e preserva opt-outs e o histórico financeiro (LGPD) |
 
 O worker de envio deve pegar mensagens com `select … for update skip locked` para não enviar a mesma mensagem duas vezes se duas execuções se sobrepuserem.

@@ -63,6 +63,7 @@ auth.users 1─1 businesses 1─1 subscriptions
 | `onboarding_completed_at`, `activated_at` | timestamptz | fim do onboarding; ativação (RN-04) |
 | `terms_version`, `terms_accepted_at` | text, timestamptz | aceite dos termos (nulos até o aceite, no caso de login Google) |
 | `deleted_at` | timestamptz | exclusão de conta (apagar em 30 dias) |
+| `purged_at` | timestamptz | purga da conta excluída concluída (E2): dados pessoais apagados e linha anonimizada (ver "Retenção e purga" em `click_events`) |
 
 Trigger `on_auth_user_created` (em `auth.users`) cria o negócio a partir do `raw_user_meta_data` do cadastro (`business_name`, `owner_whatsapp`, `terms_version`, `terms_accepted_at`; nome padrão "Meu negócio"). Em seguida, o trigger `businesses_create_trial` cria a linha em `subscriptions` com status `trialing` e 7 dias de trial (RN-01).
 
@@ -113,6 +114,10 @@ Escrita apenas pelo servidor (service role): o navegador só lê.
 `message_id`, `business_id`, `clicked_at`, `user_agent`, `ip_hash` (SHA-256 com `CLICK_IP_HASH_SALT`), `is_bot`. Linhas com mais de 90 dias são apagadas pelo job de limpeza.
 
 Retenção (LGPD): `purge_click_events()` apaga, em lotes, os cliques com mais de 90 dias (prazo fixo); `messages.first_clicked_at` é preservado. Agendado diariamente por pg_cron (`supabase/cron/schedule-cleanup.sql`).
+
+Retenção e purga (LGPD, E2) — mesmo agendamento diário (`supabase/cron/schedule-cleanup.sql`):
+- `purge_stale_messages()`: apaga, em lotes com teto por execução, as mensagens em `skipped_stale` (status final) com `created_at` há mais de 90 dias. A spec não define prazo de retenção para a mensagem descartada (o "> 72h" é quando ela vira `skipped_stale`); os 90 dias seguem a retenção dos cliques — decisão técnica registrada no relatório da E2. Lançamentos do `credit_ledger` ligados perdem o `message_id` (FK `set null`) e permanecem.
+- `purge_deleted_accounts(max_accounts = 100)`: contas com `deleted_at` há mais de 30 dias, até o teto por execução (as mais antigas primeiro). **Apaga:** `click_events`, `messages`, `appointments`, `customers`, `csv_imports`, `review_snapshots`, `templates` do negócio e `whatsapp_connections`. **Preserva:** `opt_outs` (o descadastro continua valendo) e o histórico financeiro/legal (`payments`, `credit_grants`, `credit_ledger` — com `message_id` anulado pela FK —, `subscriptions`, `billing_subscriptions`, `subscription_plan_changes` e ops). A linha de `businesses` **não é apagada**: todas essas tabelas a referenciam com `on delete cascade`, então apagar a linha destruiria o que deve ser preservado; em vez disso ela é **anonimizada** (`name = 'Conta excluída'`, contatos e dados do Google nulos) e marcada com `purged_at`. `owner_id` fica: é a chave pseudônima dos registros preservados, e apagar o usuário em `auth.users` cascatearia para `businesses` — a exclusão da identidade de login é passo operacional separado, fora da função.
 
 ### `review_snapshots`
 
@@ -265,6 +270,8 @@ View **`billing_events_attention`** (só service role; `security_invoker`): even
 | `reopen_plan_change_sync(change_id)` | só service role (C4b-1, manual): reabre a sincronização de pedido `applied/done` após divergência de valor confirmada; recusa com reserva vigente (`locked`); invalida o token anterior; registra a reabertura em `subscription_plan_change_ops` (`kind = 'reopen'`, `outcome = 'reopened'`, alvo e momento; sem identidade de operador) na mesma transação; não altera plano, pagamentos, franquias nem os registros anteriores |
 | `plan_change_quarantine_until(change_id)` | só service role (C4b-1): fim da quarentena (1 hora após a última reversão `uncertain`/`unavailable`); `claim_plan_change_sync` devolve `quarantine` antes disso para pedidos `applied` |
 | `purge_click_events(batch = 10000)` | só service role (LGPD): apaga em lotes os `click_events` com mais de 90 dias; devolve a quantidade apagada |
+| `purge_stale_messages(batch = 10000)` | só service role (LGPD, E2): apaga em lotes, com teto por execução, as mensagens `skipped_stale` com mais de 90 dias; devolve a quantidade apagada |
+| `purge_deleted_accounts(max_accounts = 100)` | só service role (LGPD, E2): purga contas com `deleted_at` há mais de 30 dias (teto de contas por execução): apaga os dados pessoais, anonimiza `businesses` (`purged_at`) e preserva `opt_outs` e o histórico financeiro; devolve as contagens por tabela |
 | `available_pack_credits(business_id)` | só service role (C4d): saldo utilizável só de concessões `pack` (mesma `credit_grant_eligible`: validade própria de 30 dias, qualquer status da assinatura). É o sinal por origem usado pelo `decide` para liberar o envio em `expired`/`canceled` com pacote |
 | `run_subscription_lifecycle()` | só service role (C4d): varredura idempotente da RN-16 — `trialing` com trial vencido → `expired`; `past_due` com `grace_until` vencido/nulo → `canceled` (+ `canceled_at`); nas transições para status terminal e em saneamento de negócios já `expired`/`canceled`, encerra as linhas `active`/`pending` de `billing_subscriptions` sem reserva vigente (`ended`; `pending` com marcador de criação só com marcador > 1h), o que destrava a reassinatura; `paused_billing` com atendimento + espera > 72h → `skipped_stale`. Devolve as contagens (`trial_expired`, `grace_canceled`, `billing_rows_ended`, `stale_paused`) |
 | `release_subscription_checkout(row_id, token)` | só service role (C4a): libera a reserva de execução (só com o token vigente) |

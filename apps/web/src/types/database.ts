@@ -51,6 +51,8 @@ export type Database = {
           terms_accepted_at: Timestamp | null;
           created_at: Timestamp;
           deleted_at: Timestamp | null;
+          /** E2/LGPD: purga da conta excluída concluída (linha anonimizada). */
+          purged_at: Timestamp | null;
         };
         // Insert só pelo trigger de signup (handle_new_user); o app não insere negócios.
         Insert: never;
@@ -76,6 +78,10 @@ export type Database = {
             | "onboarding_completed_at"
             | "terms_version"
             | "terms_accepted_at"
+            // E2: `deleted_at` entra no tipo porque o servidor (service_role, action
+            // `deleteAccount`) marca a exclusão por este client tipado. O GRANT de UPDATE do
+            // papel `authenticated` NÃO inclui a coluna — a garantia é o GRANT no banco.
+            | "deleted_at"
           >
         >;
         Relationships: [];

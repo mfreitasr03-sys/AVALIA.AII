@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { DeleteAccountCard } from "@/components/features/settings/delete-account-card";
 import { MessageSettingsForm } from "@/components/features/settings/message-settings-form";
 import { WhatsappCard } from "@/components/features/settings/whatsapp-card";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -50,6 +51,16 @@ export default async function SettingsPage() {
             windowStart={business.send_window_start.slice(0, 5)}
             windowEnd={business.send_window_end.slice(0, 5)}
           />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-lg">Conta</CardTitle>
+          <CardDescription>Exclusão da conta e dos dados do negócio.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <DeleteAccountCard />
         </CardContent>
       </Card>
     </div>

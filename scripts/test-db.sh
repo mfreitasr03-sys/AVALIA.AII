@@ -86,6 +86,14 @@ if [ -f "$ROOT/supabase/tests/lifecycle.sql" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Limpeza LGPD (E2): purga de contas excluídas e de mensagens descartadas
+# ---------------------------------------------------------------------------
+if [ -f "$ROOT/supabase/tests/cleanup.sql" ]; then
+  echo "== limpeza LGPD"
+  $PSQL -f "$ROOT/supabase/tests/cleanup.sql"
+fi
+
+# ---------------------------------------------------------------------------
 # Envio incerto: send_uncertain só sai com confirmação
 # ---------------------------------------------------------------------------
 if [ -f "$ROOT/supabase/tests/uncertain.sql" ]; then
