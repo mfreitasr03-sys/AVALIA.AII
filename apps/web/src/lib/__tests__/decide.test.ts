@@ -10,6 +10,7 @@ const base: DecisionInput = {
   subscriptionStatus: "trialing",
   trialEndsAt: new Date("2026-12-08T15:00:00Z"),
   availableCredits: 5,
+  packCredits: 0,
   sentThisMonth: 10,
   monthlyLimit: 500,
   sentToday: 3,
@@ -103,6 +104,64 @@ describe("créditos e trial (RN-19)", () => {
     expect(decideMessage({ ...base, availableCredits: 0, hasConsent: false })).toMatchObject({ status: "skipped_no_consent" });
     expect(decideMessage({ ...base, availableCredits: 0, optedOut: true })).toMatchObject({ status: "skipped_opt_out" });
     expect(decideMessage({ ...base, availableCredits: 0, sentRecentlyToSamePhone: true })).toMatchObject({ status: "skipped_duplicate" });
+  });
+});
+
+describe("pacotes pós-fim da assinatura (C4d, RN-19 × RN-16)", () => {
+  it("expired com pacote válido e saldo envia (pacote tem validade própria)", () => {
+    expect(decideMessage({ ...base, subscriptionStatus: "expired", availableCredits: 3, packCredits: 3 })).toEqual({ kind: "send" });
+  });
+
+  it("canceled com pacote válido e saldo envia", () => {
+    expect(decideMessage({ ...base, subscriptionStatus: "canceled", availableCredits: 2, packCredits: 2 })).toEqual({ kind: "send" });
+  });
+
+  it("expired/canceled sem pacote continua paused_billing", () => {
+    expect(decideMessage({ ...base, subscriptionStatus: "expired", availableCredits: 0, packCredits: 0 })).toMatchObject({
+      kind: "hold",
+      status: "paused_billing",
+    });
+    expect(decideMessage({ ...base, subscriptionStatus: "canceled", availableCredits: 0, packCredits: 0 })).toMatchObject({
+      status: "paused_billing",
+    });
+  });
+
+  it("saldo agregado sem origem de pacote não destrava (sinal é por origem)", () => {
+    expect(decideMessage({ ...base, subscriptionStatus: "expired", availableCredits: 5, packCredits: 0 })).toMatchObject({
+      status: "paused_billing",
+    });
+  });
+
+  it("pacote não destrava status ausente nem ignora as proteções anteriores", () => {
+    expect(decideMessage({ ...base, subscriptionStatus: null, availableCredits: 3, packCredits: 3 })).toMatchObject({
+      status: "paused_billing",
+    });
+    expect(decideMessage({ ...base, subscriptionStatus: "expired", packCredits: 3, availableCredits: 3, hasConsent: false })).toMatchObject({
+      status: "skipped_no_consent",
+    });
+    expect(decideMessage({ ...base, subscriptionStatus: "expired", packCredits: 3, availableCredits: 3, optedOut: true })).toMatchObject({
+      status: "skipped_opt_out",
+    });
+  });
+
+  it("com pacote, expired ainda respeita créditos totais, limite mensal e conexão", () => {
+    const withPack = { ...base, subscriptionStatus: "expired" as const, packCredits: 3 };
+    expect(decideMessage({ ...withPack, availableCredits: 0 })).toMatchObject({ status: "paused_quota" });
+    expect(decideMessage({ ...withPack, availableCredits: 3, sentThisMonth: 500 })).toMatchObject({ status: "skipped_quota" });
+    expect(decideMessage({ ...withPack, availableCredits: 3, connectionStatus: "disconnected" })).toMatchObject({
+      status: "waiting_connection",
+    });
+  });
+
+  it("não muda trialing/active/past_due: pacote é irrelevante nesses status", () => {
+    expect(decideMessage({ ...base, packCredits: 3 })).toEqual({ kind: "send" });
+    expect(decideMessage({ ...base, subscriptionStatus: "active", packCredits: 0, availableCredits: 0 })).toMatchObject({
+      status: "paused_quota",
+    });
+    expect(decideMessage({ ...base, subscriptionStatus: "past_due", packCredits: 3, availableCredits: 3 })).toEqual({ kind: "send" });
+    expect(decideMessage({ ...base, trialEndsAt: base.now, packCredits: 3, availableCredits: 3 })).toMatchObject({
+      status: "paused_billing",
+    });
   });
 });
 

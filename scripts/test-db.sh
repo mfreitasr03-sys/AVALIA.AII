@@ -78,6 +78,14 @@ if [ -f "$ROOT/supabase/tests/retention.sql" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Ciclo de vida da assinatura (C4d)
+# ---------------------------------------------------------------------------
+if [ -f "$ROOT/supabase/tests/lifecycle.sql" ]; then
+  echo "== ciclo de vida da assinatura"
+  $PSQL -f "$ROOT/supabase/tests/lifecycle.sql"
+fi
+
+# ---------------------------------------------------------------------------
 # Envio incerto: send_uncertain só sai com confirmação
 # ---------------------------------------------------------------------------
 if [ -f "$ROOT/supabase/tests/uncertain.sql" ]; then

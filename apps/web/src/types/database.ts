@@ -481,6 +481,11 @@ export type Database = {
       connect_whatsapp: { Args: { p_instance_id: string; p_token: string }; Returns: undefined };
       sent_this_month: { Args: { p_business_id: string }; Returns: number };
       available_credits: { Args: { p_business_id: string }; Returns: number };
+      available_pack_credits: { Args: { p_business_id: string }; Returns: number };
+      run_subscription_lifecycle: {
+        Args: Record<string, never>;
+        Returns: { trial_expired: number; grace_canceled: number; billing_rows_ended: number; stale_paused: number }[];
+      };
       reserve_credit: {
         Args: { p_message_id: string };
         Returns: "reserved" | "already_reserved" | "test" | "ineligible" | "no_credit";

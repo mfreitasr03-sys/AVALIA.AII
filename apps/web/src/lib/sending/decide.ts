@@ -1,5 +1,6 @@
 // Decide o que fazer com uma mensagem vencida, na ordem da spec §5:
-// consentimento → opt-out → duplicidade → atraso → assinatura → limite mensal → conexão → janela → limite diário.
+// consentimento → opt-out → duplicidade → atraso → assinatura → créditos (RN-19) → limite mensal →
+// conexão → janela → limite diário.
 // Função pura: o worker busca os dados, chama decideMessage e aplica o resultado.
 
 import { SEND_RULES, SENDING_ALLOWED, type MessageStatus, type SubscriptionStatus, type WhatsappStatus } from "@anota/shared";
@@ -18,6 +19,12 @@ export type DecisionInput = {
   trialEndsAt: Date | null;
   /** Créditos utilizáveis agora (RN-19). A reserva atômica no envio confirma. */
   availableCredits: number;
+  /**
+   * Créditos utilizáveis só de pacotes (C4d): o pacote tem validade própria (30 dias) e vale em
+   * qualquer status da assinatura (credit_grant_eligible no banco). É o que permite enviar em
+   * expired/canceled mesmo com a assinatura encerrada — sem pacote, esses status seguem barrados.
+   */
+  packCredits: number;
   sentThisMonth: number;
   monthlyLimit: number;
   sentToday: number;
@@ -62,7 +69,13 @@ export function decideMessage(input: DecisionInput): Decision {
     };
   }
   if (!input.subscriptionStatus || !SENDING_ALLOWED.includes(input.subscriptionStatus)) {
-    return { kind: "hold", status: "paused_billing", reason: "Teste grátis encerrado ou assinatura inativa." };
+    // C4d: em expired/canceled, pacote válido e com saldo destrava o envio (a reserva atômica
+    // confirma a origem: reserve_credit consome trial/ciclo antes de pacote, e nesses status só
+    // o pacote é elegível). Sem pacote, continua paused_billing (RN-16).
+    const packUnlocks = (input.subscriptionStatus === "expired" || input.subscriptionStatus === "canceled") && input.packCredits > 0;
+    if (!packUnlocks) {
+      return { kind: "hold", status: "paused_billing", reason: "Teste grátis encerrado ou assinatura inativa." };
+    }
   }
   if (input.subscriptionStatus === "trialing" && (!input.trialEndsAt || input.trialEndsAt.getTime() <= input.now.getTime())) {
     return { kind: "hold", status: "paused_billing", reason: "Teste grátis encerrado ou assinatura inativa." };
