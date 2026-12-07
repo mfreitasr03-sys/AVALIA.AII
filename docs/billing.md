@@ -229,7 +229,21 @@ chama `recoverBillingEvents` (`lib/billing/recover-events.ts`): lotes de 25 por 
     confirmação (`uncertain`/`unavailable` em `subscription_plan_change_ops`), o pedido `applied` só é ressincronizado
     1 hora depois da última delas — `claim_plan_change_sync` devolve `quarantine` (`syncPlanChange` → `{sync:"quarantine"}`)
     sem reservar e sem efeito financeiro. Fim da espera: `plan_change_quarantine_until(<id>)`.
-- Pendente: não há job que retome sincronizações pendentes; a repetição é feita chamando `syncPlanChange`.
+- **Retomada automática (E3):** o job `GET|POST /api/jobs/plan-change-sync` (`Bearer <CRON_SECRET>`, a cada
+  5 minutos — `supabase/cron/schedule-plan-change-sync.sql`) chama `resumePendingPlanChangeSyncs`
+  (`lib/billing/resume-plan-change-sync.ts`), que seleciona os pedidos com sincronização pendente e chama
+  `syncPlanChange` para cada um (até 10 por execução, orçamento de 40s). A seleção espelha o que
+  `claim_plan_change_sync` aceita reservar: `sync_state = 'pending'`, status `requested`/`synced`/`reverting`/
+  `applied`, sem reserva vigente (`sync_locked_until` nulo ou vencido) e sem atividade há pelo menos
+  5 minutos (`updated_at` — margem sobre a reserva de 120s, para não colidir com a tentativa original
+  ainda em voo nem tentar em laço quente após uma falha). A segurança contra concorrência é a da própria
+  C4b-1: a reserva com token (fencing) garante uma sincronização por vez — execuções simultâneas do job,
+  ou o job contra qualquer outro chamador, recebem `in_progress` e não chamam o provedor; a quarentena de
+  reversão incerta continua valendo (`quarantine`, sem reservar e sem efeito financeiro). Retomar um pedido
+  já concluído é no-op (fora da seleção; se ele mudar entre a seleção e a reserva, `claim` devolve `nothing`).
+  `sync_state = 'failed'` (recusa definitiva) **não** é retomado pelo job: continua recuperação manual
+  (`retry_plan_change_sync`), no procedimento abaixo. Resposta do job só com contagens:
+  `{ ok, selected, done, pending, failed, inProgress, quarantine, nothing, errors, ms }`.
 
 ### Recusa definitiva ao aplicar a troca (recuperação manual)
 
@@ -240,7 +254,9 @@ atual), mas o pedido em aberto bloqueia novos pedidos (`change_pending`).
 1. Identificar: `select id, business_id, from_plan, to_plan, last_sync_error, created_at from subscription_plan_changes
    where status = 'requested' and sync_state = 'failed';` (detalhes em `subscription_plan_change_ops`).
 2. Corrigir a causa no Asaas (ex.: forma de pagamento, tokenização) e, se a troca ainda for desejada:
-   `select retry_plan_change_sync('<id>');` e chamar `syncPlanChange` (o mesmo `PUT` idempotente + leitura).
+   `select retry_plan_change_sync('<id>');` — o pedido volta a `pending` e o job de retomada (E3) o
+   sincroniza sozinho em até ~10 minutos (o mesmo `PUT` idempotente + leitura); para sincronizar na hora,
+   chamar `syncPlanChange` manualmente.
 3. Se a troca não for mais possível: reverter (`revertPlanChange`), que devolve o valor anterior, confirma por leitura e
    só então limpa o `pending_plan` — liberando novos pedidos.
 
@@ -270,7 +286,9 @@ O pagamento desse valor é registrado **sem franquia** e cai na conciliação. N
    `select reopen_plan_change_sync('<change_id>');` — `reopened`: o pedido `applied/done` volta a pendente, o token
    anterior é invalidado e plano, pagamentos e franquias não mudam; `locked`: há reserva vigente, aguardar;
    `not_applicable`: o pedido não está `applied/done`. A reabertura fica registrada em `subscription_plan_change_ops`
-   (`kind = 'reopen'`); o banco não guarda quem executou — registre o operador no chamado. Em seguida, chamar `syncPlanChange` (`PUT` + leitura). Se
+   (`kind = 'reopen'`); o banco não guarda quem executou — registre o operador no chamado. O pedido volta a
+   `pending` e o job de retomada (E3) o sincroniza sozinho em até ~10 minutos (`PUT` + leitura); para
+   sincronizar na hora, chamar `syncPlanChange` manualmente. Se
    devolver `quarantine`, aguardar o horário de `plan_change_quarantine_until`.
 5. **Pagamento sem franquia**: decisão manual e registrada no chamado —
    - **ajuste autorizado**: conceder os créditos do ciclo por `credit_grants` com `source = 'adjustment'` (quantidade e

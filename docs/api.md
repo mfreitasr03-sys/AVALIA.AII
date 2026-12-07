@@ -133,11 +133,14 @@ Implementado: `GET|POST /api/jobs/billing-events` com `Authorization: Bearer <CR
 
 Implementado: `GET|POST /api/jobs/subscription-lifecycle` com `Authorization: Bearer <CRON_SECRET>`, a cada hora (`supabase/cron/schedule-subscription-lifecycle.sql`). Chama `run_subscription_lifecycle()` (C4d): transições vencidas da RN-16 (`trialing` → `expired`; `past_due` além da tolerância → `canceled`, encerrando a linha ativa do histórico) e `paused_billing` com mais de 72h → `skipped_stale`. Resposta só com contagens: `{ ok, trialExpired, graceCanceled, billingRowsEnded, stalePaused, ms }`; `401` sem o segredo; `500` se a função falhar.
 
+Implementado: `GET|POST /api/jobs/plan-change-sync` com `Authorization: Bearer <CRON_SECRET>`, a cada 5 minutos (`supabase/cron/schedule-plan-change-sync.sql`). Retoma sincronizações de troca de plano pendentes (C4b-1, E3): seleciona pedidos de `subscription_plan_changes` com `sync_state = 'pending'`, sem reserva vigente e sem atividade há pelo menos 5 minutos, e chama `syncPlanChange` para cada um (até 10 por execução; a reserva com token do claim garante uma sincronização por vez). Resposta só com contagens: `{ ok, selected, done, pending, failed, inProgress, quarantine, nothing, errors, ms }`; `401` sem o segredo; `500` se a seleção falhar.
+
 | Job | Frequência | Rota | O que faz |
 | --- | --- | --- | --- |
 | Worker de envio | a cada 1 min | `/api/jobs/send` | Processa a fila na ordem de checagem da `spec.md` §5 |
 | Eventos financeiros | a cada 5 min | `/api/jobs/billing-events` | Retoma pendentes de `webhook_events` (C3d, `docs/billing.md`) |
 | Ciclo de vida da assinatura | a cada 1 h | `/api/jobs/subscription-lifecycle` | Transições vencidas da RN-16 e `paused_billing` > 72h → `skipped_stale` (C4d, `docs/billing.md`) |
+| Retomada de troca de plano | a cada 5 min | `/api/jobs/plan-change-sync` | Retoma sincronizações pendentes de `subscription_plan_changes` (C4b-1, `docs/billing.md`) |
 | Avaliações | diário, 6h | `/api/jobs/reviews` (planejado, não implementado) | Grava `review_snapshots` (RN-15) |
 | Trial | diário, 9h | `/api/jobs/trial` (planejado, não implementado) | Só os avisos dos dias 5 e 7 — marcar `expired` (RN-16) é do job de ciclo de vida (C4d, implementado) |
 | Retenção de cliques | diário, 3h17 (Brasília) | pg_cron → `purge_click_events()` (implementado; `supabase/cron/schedule-cleanup.sql`) | Apaga `click_events` com mais de 90 dias (LGPD) |
