@@ -31,6 +31,13 @@
 --    isso ao reavaliar, mas a varredura não depende da cadência de 1 por negócio do claim).
 --    Mensagens de teste (is_test) e de negócios excluídos (deleted_at) ficam fora da varredura stale.
 --    Devolve as contagens de cada transição. Sem GRANT para authenticated/anon: só service_role.
+-- 3. Emenda à constraint de vínculo de billing_subscriptions (seção 3 abaixo): a constraint da C4a
+--    ((status = 'pending') = (provider_subscription_id is null)) supunha que só linhas 'active'
+--    viram 'ended' — uma 'pending' encerrada (sem id, por definição) a viola sempre. A regra A1/M1
+--    desta etapa encerra 'pending' também, então a invariante é separada por status: 'pending'
+--    sem id, 'active' com id, 'ended' com qualquer um dos dois ('active' encerrada tem id;
+--    'pending' encerrada não tem — tentativa encerrada sem assinatura no provedor). Esta migration
+--    ainda não foi aplicada em nenhum ambiente, por isso a emenda entra nela mesma.
 
 -- ============================================================
 -- 1. Saldo só de pacotes
@@ -45,6 +52,29 @@ $$;
 
 revoke all on function available_pack_credits(uuid) from public, anon, authenticated;
 grant execute on function available_pack_credits(uuid) to service_role;
+
+-- ============================================================
+-- 3. Emenda à constraint de vínculo de billing_subscriptions
+-- ============================================================
+-- (Bloco aplicado antes da seção 2 no arquivo; a ordem física não importa — a constraint nova
+-- vale para qualquer escrita posterior à migration, e a função da seção 2 só roda em execução.)
+-- A constraint original da C4a (20261211000000, nome automático billing_subscriptions_check) é
+-- (status = 'pending') = (provider_subscription_id is null): ela amarra "ser pending" a "não ter
+-- id" nos DOIS sentidos, então uma 'pending' que vira 'ended' (regra A1/M1, seção 2) viola a
+-- constraint sempre — foi o que a suíte SQL mostrou ao encerrar a primeira 'pending'.
+-- A invariante pretendida sempre foi por status, e é ela que fica:
+--   pending → provider_subscription_id is null     (checkout aberto, sem assinatura no provedor)
+--   active  → provider_subscription_id is not null (assinatura vinculada)
+--   ended   → qualquer um dos dois: 'active' encerrada tem id; 'pending' encerrada não tem
+--             (tentativa encerrada sem assinatura no provedor — histórico, nunca apagada).
+-- A outra constraint da C4a, (status = 'ended') = (ended_at is not null), não muda.
+-- Nenhuma função depende da forma antiga: begin/link/mark/clear/release e a troca de plano
+-- testam o status explicitamente (status = 'ended' → not_open; linha aberta = status <> 'ended')
+-- e nunca inferem status da ausência do id nesta tabela (conferido na correção desta etapa).
+alter table billing_subscriptions drop constraint billing_subscriptions_check;
+alter table billing_subscriptions add constraint billing_subscriptions_status_link_check
+  check ((status <> 'pending' or provider_subscription_id is null)
+     and (status <> 'active' or provider_subscription_id is not null));
 
 -- ============================================================
 -- 2. Varredura do ciclo de vida (RN-16)

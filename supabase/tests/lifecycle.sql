@@ -18,6 +18,48 @@ end $$;
 create function pg_temp.biz(tag text) returns uuid language sql stable as $$ select id from businesses where name = 'Life ' || $1 $$;
 create function pg_temp.sub(tag text) returns subscriptions language sql stable as $$ select * from subscriptions where business_id = pg_temp.biz($1) $$;
 
+-- ---------------------------------------------------------------- normalização do estado herdado
+-- scripts/test-db.sh roda TODOS os arquivos de supabase/tests/*.sql no MESMO banco, em ordem, e
+-- run_subscription_lifecycle() devolve contagens GLOBAIS da varredura. Os arquivos anteriores
+-- (credits, payments, subscribe, plan_changes, ...) já concluíram suas asserções e deixam no banco
+-- estado que satisfaz os critérios da varredura — medido em 2026-12-07: 1 trialing com trial vencido
+-- ("Cred B"), 1 past_due com grace_until nulo ("Pag S") e 1 linha 'active' aberta de negócio já
+-- canceled ("Sub B", com reserva de checkout ainda vigente, que o saneamento só encerraria ao
+-- vencer). Sem normalizar, a varredura 1 devolve trial=2/grace=3 em vez dos valores dos fixtures
+-- Life (1/2) e a varredura 2 pode herdar o saneamento da linha de "Sub B". Por isso, ANTES de criar
+-- os fixtures Life, o estado herdado é movido para fora de cada critério da varredura:
+--   (a) trialing com trial vencido          → trial_ends_at no futuro (continua trialing);
+--   (b) past_due com tolerância vencida/nula → grace_until no futuro (continua past_due);
+--   (c) linhas abertas ('active'/'pending') de negócios já expired/canceled → 'ended'
+--       (encerramento direto, sem a regra de reserva/marcador da função: é arranjo de teste
+--       sobre histórico cujas asserções já terminaram, não o caminho de produção);
+--   (d) messages paused_billing que já satisfazem o critério de stale (mesmos filtros da
+--       função: fora is_test e negócios excluídos) → 'skipped_stale', com o mesmo motivo.
+-- Os arquivos que rodam depois (uncertain.sql e as corridas do test-db.sh) usam negócios
+-- próprios e não dependem de nenhum desses registros.
+update subscriptions
+   set trial_ends_at = now() + interval '7 days', updated_at = now()
+ where status = 'trialing' and trial_ends_at <= now();
+update subscriptions
+   set grace_until = now() + interval '2 days', updated_at = now()
+ where status = 'past_due' and coalesce(grace_until <= now(), true);
+update billing_subscriptions bs
+   set status = 'ended', ended_at = now(), updated_at = now()
+  from subscriptions s
+ where s.business_id = bs.business_id
+   and s.status in ('expired', 'canceled')
+   and bs.status in ('active', 'pending');
+update messages m
+   set status = 'skipped_stale',
+       failed_reason = 'Pedido com mais de 72h de atraso não é enviado.'
+  from appointments a, businesses b
+ where m.status = 'paused_billing'
+   and a.id = m.appointment_id
+   and b.id = m.business_id
+   and not m.is_test
+   and b.deleted_at is null
+   and a.served_at + make_interval(mins => b.delay_minutes) < now() - interval '72 hours';
+
 -- ---------------------------------------------------------------- preparação (dono do banco)
 insert into auth.users values
   ('00000000-0000-0000-0000-0000000007a1', '{"business_name":"Life T1"}'),
@@ -124,27 +166,27 @@ update subscriptions set status = 'canceled', trial_ends_at = now() - interval '
 
 create temp table fx2 (tag text, msg_id uuid);
 grant select on fx2 to service_role;
-insert into fx2
+-- Nota de sintaxe: com CTEs que modificam dados, o WITH vem ANTES do INSERT
+-- ("insert into fx2 with c as (insert ...)" falha em tempo de execução com
+-- 'WITH clause containing a data-modifying statement must be at the top level').
 with c as (insert into customers (business_id, name, phone_e164, consent_at, consent_source)
            select id, 'Cliente Life C1', '+5521900007211', now(), 'manual' from businesses where name = 'Life C1' returning id, business_id),
      a as (insert into appointments (business_id, customer_id, served_at) select business_id, id, now() - interval '1 hour' from c returning id, business_id, customer_id),
      m as (insert into messages (business_id, appointment_id, customer_id, scheduled_for, token, status)
            select business_id, id, customer_id, now(), 'LIFE1001', 'scheduled' from a returning id)
-select 'C1', (select id from m);
-insert into fx2
+insert into fx2 select 'C1', (select id from m);
 with c as (insert into customers (business_id, name, phone_e164, consent_at, consent_source)
            select id, 'Cliente Life N1', '+5521900007212', now(), 'manual' from businesses where name = 'Life N1' returning id, business_id),
      a as (insert into appointments (business_id, customer_id, served_at) select business_id, id, now() - interval '1 hour' from c returning id, business_id, customer_id),
      m as (insert into messages (business_id, appointment_id, customer_id, scheduled_for, token, status)
            select business_id, id, customer_id, now(), 'LIFE1002', 'scheduled' from a returning id)
-select 'N1', (select id from m);
-insert into fx2
+insert into fx2 select 'N1', (select id from m);
 with c as (insert into customers (business_id, name, phone_e164, consent_at, consent_source)
            select id, 'Cliente Life N2', '+5521900007213', now(), 'manual' from businesses where name = 'Life N2' returning id, business_id),
      a as (insert into appointments (business_id, customer_id, served_at) select business_id, id, now() - interval '1 hour' from c returning id, business_id, customer_id),
      m as (insert into messages (business_id, appointment_id, customer_id, scheduled_for, token, status)
            select business_id, id, customer_id, now(), 'LIFE1003', 'scheduled' from a returning id)
-select 'N2', (select id from m);
+insert into fx2 select 'N2', (select id from m);
 
 set role service_role;
 insert into payments (business_id, provider, provider_payment_id, kind, plan, credits, amount_cents, status, paid_at) values

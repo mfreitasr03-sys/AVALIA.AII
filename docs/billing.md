@@ -325,6 +325,17 @@ Implementado na etapa E1 (migração `20261214000000_subscription_lifecycle.sql`
     `pending`; saneamento de linha aberta em negócio já terminal; `reserve_credit` em
     `expired`/`canceled` consumindo só o pacote e `ineligible` sem pacote; pacote vencido com saldo
     de pacote 0; idempotência; permissões).
+- **Emenda à constraint de vínculo de `billing_subscriptions` (correção de desenho da E1):** a
+  constraint da C4a, `(status = 'pending') = (provider_subscription_id is null)`, supunha que só
+  linhas `active` viram `ended` — uma `pending` encerrada (sem id por definição) a violava sempre
+  (bug exposto pela suíte SQL ao encerrar a primeira `pending`). A própria migration da E1
+  (ainda não aplicada em nenhum ambiente) substitui a constraint por
+  `billing_subscriptions_status_link_check`, com a invariante separada por status: `pending` →
+  `provider_subscription_id` nulo; `active` → id presente; `ended` → qualquer um dos dois
+  (`active` encerrada tem id; `pending` encerrada não tem — tentativa encerrada sem assinatura
+  no provedor). A constraint `(status = 'ended') = (ended_at is not null)` não muda, e nenhuma
+  função depende da forma antiga: `begin`/`link`/`mark`/`clear`/`release` e a troca de plano
+  testam o status explicitamente, sem inferir status da ausência do id nesta tabela.
 - **Continua fora da C4d:** cancelamento a pedido e sua efetivação no provedor (C4b-2/C4b-3, gated
   pela homologação sandbox); avisos de trial dos dias 5/7 (job `/api/jobs/trial`, ainda planejado).
 

@@ -140,6 +140,7 @@ Pedidos de troca de plano (C4b-1), nunca apagados: `from_plan`, `to_plan`, `dire
 
 Histórico de assinaturas no provedor (C4a). Uma linha por tentativa de assinar: `provider`, `plan` (vendável), `status` (`pending` = checkout aberto sem assinatura no provedor; `active` = assinatura vinculada; `ended` = encerrada, C4d), `provider_customer_id`, `provider_subscription_id`, `created_at`, `linked_at`, `ended_at`, `checkout_token` e `checkout_locked_until` (reserva de execução do checkout: um executor por vez), `customer_create_started_at` e `subscription_create_started_at` (criação iniciada no provedor e ainda não confirmada: bloqueia nova criação).
 
+- Invariante de vínculo por status (`billing_subscriptions_status_link_check`, emendada na C4d/E1 sobre a constraint original da C4a): `pending` → `provider_subscription_id` nulo; `active` → id presente; `ended` → qualquer um dos dois (`active` encerrada tem id; `pending` encerrada não tem — tentativa encerrada sem assinatura no provedor).
 - O `id` da linha é o `externalReference` da assinatura no Asaas, constante durante todo o checkout (reconciliação de criação incerta).
 - No máximo uma linha em aberto (`pending`/`active`) por negócio; `provider_subscription_id` único por provedor.
 - Ids do provedor, plano, provedor e negócio nunca são trocados depois de gravados (trigger); a linha nunca é apagada.
