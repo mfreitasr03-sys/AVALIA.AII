@@ -102,6 +102,14 @@ if [ -f "$ROOT/supabase/tests/cleanup.sql" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Eventos tardios de assinaturas anteriores (C4f)
+# ---------------------------------------------------------------------------
+if [ -f "$ROOT/supabase/tests/late_events.sql" ]; then
+  echo "== eventos tardios de assinaturas anteriores"
+  $PSQL -f "$ROOT/supabase/tests/late_events.sql"
+fi
+
+# ---------------------------------------------------------------------------
 # Envio incerto: send_uncertain só sai com confirmação
 # ---------------------------------------------------------------------------
 if [ -f "$ROOT/supabase/tests/uncertain.sql" ]; then
