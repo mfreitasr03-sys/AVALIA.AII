@@ -216,3 +216,81 @@ set role anon;
 select pg_temp.expect_error('anon não executa a purga de contas', $q$select * from purge_deleted_accounts()$q$, '42501');
 select pg_temp.expect_error('anon não executa o expurgo de descartadas', $q$select purge_stale_messages()$q$, '42501');
 reset role;
+
+-- ---------------------------------------------------------------- E2.1: conta excluída não envia (M1)
+-- F e H foram excluídas AGORA (dentro da janela de 30 dias até a purga — exatamente o buraco
+-- do M1); G está ativa. As asserções são escopadas nos tokens dos fixtures (banco compartilhado).
+insert into auth.users values
+  ('00000000-0000-0000-0000-0000000008b1', '{"business_name":"Claim F"}'),
+  ('00000000-0000-0000-0000-0000000008b2', '{"business_name":"Claim G"}'),
+  ('00000000-0000-0000-0000-0000000008b3', '{"business_name":"Claim H"}');
+insert into purge_ids (tag, business_id)
+  select 'F', id from businesses where name = 'Claim F'
+  union all select 'G', id from businesses where name = 'Claim G'
+  union all select 'H', id from businesses where name = 'Claim H';
+update businesses set deleted_at = now() where id in (pg_temp.biz('F'), pg_temp.biz('H'));
+insert into customers (business_id, name, phone_e164, consent_at, consent_source) values
+  (pg_temp.biz('F'), 'Cliente F', '+5521900008201', now(), 'manual'),
+  (pg_temp.biz('G'), 'Cliente G', '+5521900008202', now(), 'manual'),
+  (pg_temp.biz('H'), 'Cliente H', '+5521900008203', now(), 'manual');
+insert into appointments (business_id, customer_id, served_at)
+  select business_id, id, now() - interval '1 day' from customers
+   where business_id in (pg_temp.biz('F'), pg_temp.biz('H'));
+insert into appointments (business_id, customer_id, served_at)
+  select business_id, id, now() - interval '1 day' from customers
+   where business_id = pg_temp.biz('G');
+insert into appointments (business_id, customer_id, served_at)
+  select business_id, id, now() - interval '1 day' from customers
+   where business_id = pg_temp.biz('G');
+-- F: vencida em 'scheduled' (o cron a pegaria). H: 'send_uncertain' (o reenvio confirmado a pegaria).
+insert into messages (business_id, appointment_id, customer_id, scheduled_for, token, status)
+  select business_id, id, customer_id, now() - interval '1 hour', 'CLMDEL01', 'scheduled'
+    from appointments where business_id = pg_temp.biz('F');
+insert into messages (business_id, appointment_id, customer_id, scheduled_for, token, status, claimed_at)
+  select business_id, id, customer_id, now() - interval '1 hour', 'CLMDEL02', 'send_uncertain', now() - interval '1 hour'
+    from appointments where business_id = pg_temp.biz('H');
+-- G: duas vencidas, uma por atendimento (token é único); a mais antiga (CLMOK001, no primeiro
+-- atendimento) é a que o claim em lote reserva (1 por negócio).
+insert into messages (business_id, appointment_id, customer_id, scheduled_for, token, status)
+  select a.business_id, a.id, a.customer_id, now() - interval '2 hours', 'CLMOK001', 'scheduled'
+    from appointments a
+   where a.id = (select id from appointments where business_id = pg_temp.biz('G') order by id limit 1);
+insert into messages (business_id, appointment_id, customer_id, scheduled_for, token, status)
+  select a.business_id, a.id, a.customer_id, now() - interval '1 hour', 'CLMOK002', 'scheduled'
+    from appointments a
+   where a.id = (select id from appointments where business_id = pg_temp.biz('G') order by id desc limit 1);
+
+set role service_role;
+create temp table claim_manual (id uuid);
+grant all on claim_manual to service_role;
+insert into claim_manual
+  select id from claim_message((select id from messages where token = 'CLMDEL01'), pg_temp.biz('F'));
+select pg_temp.check('E2.1: claim_message NÃO reserva mensagem de conta excluída',
+  (select count(*) from claim_manual) = 0);
+select pg_temp.check('E2.1: mensagem de conta excluída continua scheduled (sem claimed_at) após a tentativa',
+  (select status = 'scheduled' and claimed_at is null from messages where token = 'CLMDEL01'));
+insert into claim_manual
+  select id from claim_message((select id from messages where token = 'CLMDEL02'), pg_temp.biz('H'), true);
+select pg_temp.check('E2.1: nem com confirmação o reenvio de incerto reserva mensagem de conta excluída',
+  (select count(*) from claim_manual) = 0);
+select pg_temp.check('E2.1: incerta de conta excluída continua send_uncertain após a tentativa',
+  (select status from messages where token = 'CLMDEL02') = 'send_uncertain');
+
+create temp table claim_due (id uuid);
+grant all on claim_due to service_role;
+insert into claim_due select id from claim_due_messages(50);
+select pg_temp.check('E2.1: claim_due_messages NÃO reserva a vencida de conta excluída',
+  not exists (select 1 from claim_due c join messages m on m.id = c.id where m.token = 'CLMDEL01'));
+select pg_temp.check('E2.1: vencida de conta excluída segue scheduled e sem claimed_at',
+  (select status = 'scheduled' and claimed_at is null from messages where token = 'CLMDEL01'));
+select pg_temp.check('E2.1: claim_due_messages reserva normalmente a vencida de conta ativa',
+  exists (select 1 from claim_due c join messages m on m.id = c.id where m.token = 'CLMOK001')
+  and (select status from messages where token = 'CLMOK001') = 'sending');
+create temp table claim_manual_ok (id uuid);
+grant all on claim_manual_ok to service_role;
+insert into claim_manual_ok
+  select id from claim_message((select id from messages where token = 'CLMOK002'), pg_temp.biz('G'));
+select pg_temp.check('E2.1: claim_message reserva normalmente em conta ativa',
+  (select count(*) from claim_manual_ok) = 1
+  and (select status from messages where token = 'CLMOK002') = 'sending');
+reset role;
