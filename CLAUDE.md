@@ -13,7 +13,7 @@ arquivo e a spec, a spec vence — e este arquivo deve ser corrigido.
 - Next.js 14 (App Router) + TypeScript + Tailwind CSS + shadcn/ui (PWA responsivo)
 - Supabase: Postgres + Auth + Edge Functions + pg_cron (jobs agendados)
 - Z-API (WhatsApp) no MVP — uma instância por negócio, conectada por QR code; migrar para a API oficial da Meta depois
-- Stripe (assinatura) — código isolado em `lib/billing` para permitir troca por Pagar.me
+- Asaas (assinatura/cobrança) — código isolado em `lib/billing` (contrato em `lib/billing/types.ts`, implementação em `lib/billing/asaas.ts`; ver `docs/billing.md`)
 - Google Places API (New) — busca do perfil e contagem diária de avaliações
 - Deploy: Vercel (web) + Supabase Cloud
 
@@ -48,7 +48,7 @@ src/
 │   ├── supabase/        # clients (browser, server, admin)
 │   ├── whatsapp/        # integração Z-API
 │   ├── google/          # Places API
-│   └── billing/         # Stripe
+│   └── billing/         # Asaas
 ├── types/               # tipos globais
 └── hooks/
 

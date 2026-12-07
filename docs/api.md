@@ -80,12 +80,18 @@ Em `src/app/(app)/clientes/actions.ts`:
 | --- | --- | --- |
 | GET | `/api/dashboard?periodo=7d\|30d\|mes` | Enviadas, uso do limite, cliques, avaliações novas, nota, alertas |
 
-## Assinatura
+## Assinatura (planejado, não implementado)
 
-| Método | Rota | O que faz |
+> **Nenhuma rota `/api/billing/*` existe hoje** em `apps/web/src/app/api` e não há
+> checkout nem portal do Stripe: o provedor de cobrança vigente é o **Asaas**
+> (ver `docs/billing.md`). Hoje a assinatura é operada só pela biblioteca
+> `lib/billing` (início de assinatura C4a e troca de plano C4b-1, sem rota HTTP
+> nem tela). As rotas abaixo são especificação futura, a implementar sobre o Asaas:
+
+| Método | Rota | O que faz (planejado) |
 | --- | --- | --- |
-| POST | `/api/billing/checkout` | Cria sessão do Stripe Checkout (`plan`: `monthly` R$ 29,90 ou `annual` R$ 250,00) |
-| POST | `/api/billing/portal` | Abre o portal do cliente Stripe |
+| POST | `/api/billing/checkout` | (planejado, não implementado) Criaria o checkout de assinatura no Asaas, com os planos vigentes do catálogo (`@anota/shared`): Essencial R$ 29,90/mês e Profissional R$ 59,90/mês |
+| POST | `/api/billing/portal` | (planejado, não implementado) Área/link de gestão da assinatura pelo cliente — formato a definir sobre o Asaas (não existe portal do Stripe) |
 
 ## Rotas públicas
 
@@ -127,8 +133,8 @@ Implementado: `GET|POST /api/jobs/billing-events` com `Authorization: Bearer <CR
 | --- | --- | --- | --- |
 | Worker de envio | a cada 1 min | `/api/jobs/send` | Processa a fila na ordem de checagem da `spec.md` §5 |
 | Eventos financeiros | a cada 5 min | `/api/jobs/billing-events` | Retoma pendentes de `webhook_events` (C3d, `docs/billing.md`) |
-| Avaliações | diário, 6h | `/api/jobs/reviews` | Grava `review_snapshots` (RN-15) |
-| Trial | diário, 9h | `/api/jobs/trial` | Avisos dos dias 5 e 7; marca `expired` (RN-16) |
+| Avaliações | diário, 6h | `/api/jobs/reviews` (planejado, não implementado) | Grava `review_snapshots` (RN-15) |
+| Trial | diário, 9h | `/api/jobs/trial` (planejado, não implementado) | Avisos dos dias 5 e 7; marca `expired` (RN-16) |
 | Retenção de cliques | diário, 3h17 (Brasília) | pg_cron → `purge_click_events()` (implementado; `supabase/cron/schedule-cleanup.sql`) | Apaga `click_events` com mais de 90 dias (LGPD) |
 | Limpeza | diário, 3h | `/api/jobs/cleanup` (planejado) | `skipped_stale` (> 72h) e contas excluídas há 30 dias |
 
