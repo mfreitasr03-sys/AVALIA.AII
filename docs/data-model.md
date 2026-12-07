@@ -20,6 +20,7 @@ São 12 tabelas no Postgres do Supabase, todas ligadas a `businesses` por `busin
 | `opt_outs` | Telefones que pediram para sair | N:1 com `businesses` |
 | `subscriptions` | Trial e assinatura | 1:1 com `businesses` |
 | `billing_subscriptions` | Histórico de assinaturas no provedor (C4a) | N:1 com `businesses` |
+| `pack_purchases` | Intenções de compra de pacote adicional (C4e) | N:1 com `businesses` |
 | `subscription_plan_changes` | Pedidos de troca de plano (C4b-1) | N:1 com `businesses` |
 | `subscription_plan_change_ops` | Tentativas de sincronização de cada pedido com o provedor (C4b-1) | N:1 com `subscription_plan_changes` |
 | `csv_imports` | Histórico e erros de cada importação | N:1 com `businesses` |
@@ -151,6 +152,17 @@ Histórico de assinaturas no provedor (C4a). Uma linha por tentativa de assinar:
 - Ids do provedor, plano, provedor e negócio nunca são trocados depois de gravados (trigger); a linha nunca é apagada.
 - Escrita só pelas funções abaixo (service role); RLS ativa sem policies.
 
+### `pack_purchases`
+
+Intenções de compra de pacote adicional (C4e), nunca apagadas. Uma linha por compra: `provider`, `plan` (vendável — o pacote é o adicional desse plano), `credits` e `amount_cents` (do catálogo `plan_offer` no momento da compra), `method` (forma de pagamento informada por quem chama), `status` (`pending` = cobrança ainda não vinculada; `charged` = cobrança criada e vinculada, aguardando o pagamento na C3; `failed` = criação comprovadamente recusada pelo provedor, com `failed_at` e o motivo técnico em `last_error`), `provider_customer_id` (o cliente vinculado pelo checkout da C4a, copiado no `begin`), `provider_charge_id`, `charge_create_started_at` (criação da cobrança iniciada e ainda não confirmada: bloqueia nova criação), `purchase_token` e `purchase_locked_until` (reserva de execução: um executor por vez), `linked_at`.
+
+- O `id` da linha é o `purchase_id` do `externalReference` da cobrança avulsa: `"pack:<business_id>:<purchase_id>"` (formato que o webhook da C3 reconhece).
+- Invariantes: `(status = 'charged') = (provider_charge_id is not null)`; `(status = 'failed') = (failed_at is not null)`; `provider_charge_id` único por provedor.
+- No máximo **uma compra `pending` por negócio** (índice único parcial): tentativas repetidas reaproveitam a mesma linha e a mesma referência — é a base da anti-duplicidade da criação incerta (ver `docs/billing.md` §C4e).
+- Ids do provedor e os dados da compra (negócio, provedor, plano, créditos, valor, forma de pagamento) nunca são trocados depois de gravados (trigger).
+- O resultado financeiro **não** fica aqui: pagamento e concessão `pack` são de `payments`/`credit_grants`, via `apply_payment_event`.
+- Escrita só pelas funções abaixo (service role); RLS ativa sem policies.
+
 ### `csv_imports`
 
 Contadores (`total_rows`, `valid_rows`, `error_rows`, `duplicate_rows`), `errors` em jsonb (`[{linha, motivo}]`), `consent_declared_at` (declaração de consentimento da RN-17) e `confirmed_at`.
@@ -275,6 +287,13 @@ View **`billing_events_attention`** (só service role; `security_invoker`): even
 | `available_pack_credits(business_id)` | só service role (C4d): saldo utilizável só de concessões `pack` (mesma `credit_grant_eligible`: validade própria de 30 dias, qualquer status da assinatura). É o sinal por origem usado pelo `decide` para liberar o envio em `expired`/`canceled` com pacote |
 | `run_subscription_lifecycle()` | só service role (C4d): varredura idempotente da RN-16 — `trialing` com trial vencido → `expired`; `past_due` com `grace_until` vencido/nulo → `canceled` (+ `canceled_at`); nas transições para status terminal e em saneamento de negócios já `expired`/`canceled`, encerra as linhas `active`/`pending` de `billing_subscriptions` sem reserva vigente (`ended`; `pending` com marcador de criação só com marcador > 1h), o que destrava a reassinatura; `paused_billing` com atendimento + espera > 72h → `skipped_stale`. Devolve as contagens (`trial_expired`, `grace_canceled`, `billing_rows_ended`, `stale_paused`) |
 | `release_subscription_checkout(row_id, token)` | só service role (C4a): libera a reserva de execução (só com o token vigente) |
+| `begin_pack_purchase(business_id, plan, method, provider = 'asaas', lease_seconds = 120)` | só service role (C4e): trava a assinatura; exige o cliente do provedor vinculado pela C4a (`no_customer` sem ele; `provider_conflict` se for de outro provedor); negócio inexistente/excluído → `unknown_business`; cria ou reaproveita a compra `pending` do negócio (outro plano/forma → `plan_mismatch`); com reserva vigente devolve `in_progress`; toma a reserva (token novo) e devolve compra, cliente, valor/créditos do catálogo (`plan_offer`), vencimento de hoje (SP) e `purchase_token` |
+| `claim_pack_purchase(purchase_id, lease_seconds = 120)` | só service role (C4e): reserva uma compra pendente conhecida para reconciliação (busca/vínculo, nunca criação); `in_progress` com reserva vigente; `nothing` para inexistente, `failed` ou já `charged` (neste caso devolve o `provider_charge_id`) |
+| `mark_pack_charge_creation(purchase_id, token)` | só service role (C4e): grava o marcador antes de criar a cobrança no provedor; `already_marked` = criação anterior sem confirmação (não criar); `already_linked` se a cobrança já está vinculada; `lost` sem o token vigente |
+| `link_pack_charge(purchase_id, token, charge_id, customer_id)` | só service role (C4e): exige o token da reserva vigente (senão `lost`); grava a cobrança e marca `charged`, limpando o marcador; idempotente; cliente diferente do da compra, cobrança diferente da gravada ou cobrança de outra compra → `conflict` |
+| `fail_pack_purchase(purchase_id, token, error = null)` | só service role (C4e): encerra a compra como `failed` quando a criação comprovadamente não ocorreu (recusa definitiva na própria execução); limpa o marcador e grava o motivo técnico; `lost` sem o token vigente |
+| `clear_pack_charge_creation(purchase_id, confirm_absent = false)` | só service role (C4e, conciliação manual): limpa o marcador quando a criação comprovadamente não ocorreu — exige `confirm_absent`, marcador com 1 hora ou mais e nenhuma reserva vigente; invalida o token da última reserva; a compra continua `pending` e pode criar com a mesma referência |
+| `release_pack_purchase(purchase_id, token)` | só service role (C4e): libera a reserva de execução (só com o token vigente) |
 | `mark_checkout_creation(row_id, token, step)` | só service role (C4a): grava o marcador antes de criar cliente/assinatura no provedor; `already_marked` = criação anterior sem confirmação (não criar); `lost` sem o token vigente |
 | `clear_checkout_creation(row_id, step, token = null, confirm_absent = false)` | só service role (C4a): limpa o marcador quando a criação comprovadamente não ocorreu — com token (recusa comprovada na própria execução: HTTP 400 com erros do Asaas, 401/403) ou sem token (conciliação manual: exige `confirm_absent`, marcador com 1 hora ou mais e nenhuma reserva vigente; invalida o token da última reserva) |
 | `release_credit(message_id)` | só service role: devolve o consumo em aberto após recusa confirmada; `lost` se a concessão estiver encerrada ou vencida |

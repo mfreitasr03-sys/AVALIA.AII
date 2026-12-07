@@ -70,6 +70,14 @@ if [ -f "$ROOT/supabase/tests/plan_changes.sql" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Compra de pacotes (C4e): intenção persistente, marcador e anti-duplicidade
+# ---------------------------------------------------------------------------
+if [ -f "$ROOT/supabase/tests/pack_purchases.sql" ]; then
+  echo "== compra de pacotes"
+  $PSQL -f "$ROOT/supabase/tests/pack_purchases.sql"
+fi
+
+# ---------------------------------------------------------------------------
 # Retenção de cliques (LGPD, 90 dias)
 # ---------------------------------------------------------------------------
 if [ -f "$ROOT/supabase/tests/retention.sql" ]; then
