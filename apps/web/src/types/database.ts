@@ -437,6 +437,32 @@ export type Database = {
         Update: never;
         Relationships: [];
       };
+      pack_purchases: {
+        Row: {
+          id: string;
+          business_id: string;
+          provider: string;
+          plan: "essencial" | "profissional";
+          credits: number;
+          amount_cents: number;
+          method: "pix" | "card" | "boleto" | "any";
+          status: "pending" | "charged" | "failed";
+          provider_customer_id: string;
+          provider_charge_id: string | null;
+          /** Criação da cobrança iniciada e ainda não confirmada: bloqueia nova criação. */
+          charge_create_started_at: Timestamp | null;
+          purchase_token: string | null;
+          purchase_locked_until: Timestamp | null;
+          last_error: string | null;
+          created_at: Timestamp;
+          linked_at: Timestamp | null;
+          failed_at: Timestamp | null;
+          updated_at: Timestamp;
+        };
+        Insert: never; // só pelas funções begin_pack_purchase / link_pack_charge / fail_pack_purchase
+        Update: never;
+        Relationships: [];
+      };
       webhook_events: {
         Row: {
           id: number;
@@ -574,6 +600,50 @@ export type Database = {
         Args: { p_row_id: string; p_step: "customer" | "subscription"; p_token?: string | null; p_confirm_absent?: boolean };
         Returns: "cleared" | "not_marked" | "lost" | "locked" | "too_recent" | "not_confirmed" | "not_open";
       };
+      begin_pack_purchase: {
+        Args: { p_business_id: string; p_plan: "essencial" | "profissional"; p_method: "pix" | "card" | "boleto" | "any"; p_provider?: string; p_lease_seconds?: number };
+        Returns: {
+          status: "ok" | "in_progress" | "plan_mismatch" | "no_customer" | "provider_conflict" | "unknown_business";
+          purchase_id: string | null;
+          provider_customer_id: string | null;
+          provider_charge_id: string | null;
+          amount_cents: number | null;
+          credits: number | null;
+          due_date: string | null;
+          purchase_token: string | null;
+        }[];
+      };
+      claim_pack_purchase: {
+        Args: { p_purchase_id: string; p_lease_seconds?: number };
+        Returns: {
+          status: "ok" | "in_progress" | "nothing";
+          purchase_token: string | null;
+          business_id: string | null;
+          plan: "essencial" | "profissional" | null;
+          amount_cents: number | null;
+          credits: number | null;
+          provider_customer_id: string | null;
+          provider_charge_id: string | null;
+          charge_create_started_at: string | null;
+        }[];
+      };
+      mark_pack_charge_creation: {
+        Args: { p_purchase_id: string; p_token: string };
+        Returns: "marked" | "already_marked" | "already_linked" | "lost" | "not_open";
+      };
+      link_pack_charge: {
+        Args: { p_purchase_id: string; p_token: string; p_charge_id: string; p_customer_id: string };
+        Returns: "linked" | "conflict" | "not_open" | "lost";
+      };
+      fail_pack_purchase: {
+        Args: { p_purchase_id: string; p_token: string; p_error?: string | null };
+        Returns: "failed" | "lost" | "not_open";
+      };
+      clear_pack_charge_creation: {
+        Args: { p_purchase_id: string; p_confirm_absent?: boolean };
+        Returns: "cleared" | "not_marked" | "locked" | "too_recent" | "not_confirmed" | "not_open";
+      };
+      release_pack_purchase: { Args: { p_purchase_id: string; p_token: string }; Returns: boolean };
       plan_credits: { Args: { p_plan: string }; Returns: number | null };
       apply_payment_event: {
         Args: {

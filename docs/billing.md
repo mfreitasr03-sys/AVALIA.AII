@@ -189,7 +189,8 @@ chama `recoverBillingEvents` (`lib/billing/recover-events.ts`): lotes de 25 por 
 - Pagador: nome, CPF/CNPJ (normalizado para dígitos) e e-mail só vão ao Asaas; nunca são gravados nem registrados.
 - Fora da C4a (divisão aprovada depois dela): troca de plano (C4b-1, implementada); pedido e reversão do
   cancelamento (C4b-2) e sua efetivação (C4b-3); expiração, tolerância e uso de pacotes após o fim da assinatura
-  (C4d — implementada na etapa E1, ver §C4d abaixo); compra de pacotes (C4e); eventos de assinaturas anteriores pelo histórico (C4f). A reassinatura reutiliza o
+  (C4d — implementada na etapa E1, ver §C4d abaixo); compra de pacotes (C4e — implementada na etapa E4, ver
+  §C4e abaixo); eventos de assinaturas anteriores pelo histórico (C4f). A reassinatura reutiliza o
   cliente do Asaas e mantém o histórico; seus eventos tardios ficam na C4f. Tela de planos e de troca de plano:
   decisão de produto em aberto, sem etapa atribuída.
 
@@ -356,6 +357,72 @@ Implementado na etapa E1 (migração `20261214000000_subscription_lifecycle.sql`
   testam o status explicitamente, sem inferir status da ausência do id nesta tabela.
 - **Continua fora da C4d:** cancelamento a pedido e sua efetivação no provedor (C4b-2/C4b-3, gated
   pela homologação sandbox); avisos de trial dos dias 5/7 (job `/api/jobs/trial`, ainda planejado).
+
+## Compra de pacotes (C4e)
+
+Implementada na etapa E4 (migração `20261217000000_pack_purchases.sql`):
+
+`purchasePack(admin, provider, {businessId, plan, method})` (`lib/billing/pack-purchase.ts`), sem tela
+(a tela é a E9):
+
+1. `begin_pack_purchase` → linha da intenção em `pack_purchases` (nova ou a pendente reaproveitada),
+   valor e créditos do pacote pelo catálogo (`plan_offer`, no banco), vencimento de hoje (data
+   America/Sao_Paulo — cobrança avulsa vence na emissão) e a **reserva de execução** (token + prazo de
+   120 s). Outra execução com a reserva vigente recebe `in_progress` sem chamar o Asaas.
+2. Cobrança: procura por `externalReference = "pack:<business_id>:<purchase_id>"` (o id da linha é o
+   `purchase_id`; é o formato que o webhook da C3 já reconhece); senão cria com esse mesmo valor,
+   cliente, valor do catálogo e a forma de pagamento informada.
+3. `link_pack_charge` grava o id da cobrança e marca a compra `charged`. O pagamento e a concessão do
+   pacote continuam na C3: o webhook resolve o negócio pela referência, confere o cliente vinculado e
+   `apply_payment_event` concede a cota `pack` (30 dias) uma única vez por pagamento. Evento que chegue
+   antes do vínculo é aplicado do mesmo jeito — a concessão não depende de `pack_purchases`.
+
+- **Anti-duplicidade (o desenho central da C4e).** O Asaas não é idempotente por `externalReference`,
+  a busca por ela não tem consistência imediata garantida e uma chamada abortada por timeout pode ser
+  concluída depois pelo provedor. Sem um marcador persistente, uma criação incerta de cobrança avulsa
+  geraria cobrança duplicada. Por isso, espelhando a C4a:
+  - **no máximo uma compra pendente por negócio** (índice único parcial): cliques repetidos e
+    tentativas concorrentes convergem para a mesma linha e a mesma referência; compra pendente com
+    outro plano ou outra forma de pagamento → `plan_mismatch`;
+  - **marcador de criação** `charge_create_started_at`, gravado com o token (`mark_pack_charge_creation`)
+    **antes** de chamar o provedor: busca encontra → usa e vincula; busca vazia com o marcador já
+    gravado → **não cria**: `unconfirmed`; resultado incerto (timeout, rede, 5xx, 429, 422, 400 sem
+    erros do Asaas, resposta ilegível, erro inesperado) → procura de novo e, sem achar, mantém o
+    marcador (`unconfirmed`);
+  - **recusa comprovada** (HTTP 400 com erros de validação do Asaas, 401/403) encerra a compra como
+    `failed` (`fail_pack_purchase`, com o motivo técnico em `last_error`), sem resíduo bloqueante: uma
+    compra nova é outra linha, com outra referência;
+  - cobrança encontrada com outro cliente ou outro valor → `conflict` (conciliação manual, nada é
+    vinculado nem sobrescrito).
+- **Pré-condição:** a compra exige o cliente do provedor já vinculado pelo checkout da C4a
+  (`subscriptions.provider_customer_id`). Pacote é adicional de um plano e criar o cliente (com os
+  dados do pagador) é responsabilidade do checkout: sem cliente → `no_customer`; cliente de outro
+  provedor → `provider_conflict`; negócio inexistente ou excluído → `unknown_business`. A tela da E9
+  roda o checkout antes de oferecer o pacote.
+- **Retomada de incertos:** `reconcilePackPurchase(admin, provider, purchaseId)` reserva a compra
+  (`claim_pack_purchase`, fencing com token), procura a cobrança pela referência e vincula se ela
+  existir — **nunca cria**. O job `GET|POST /api/jobs/pack-purchases` (`Bearer <CRON_SECRET>`, a cada
+  5 minutos — `supabase/cron/schedule-pack-purchases.sql`) chama `resumeUnconfirmedPackPurchases`
+  (`lib/billing/resume-pack-purchases.ts`), que seleciona as compras pendentes com marcador de
+  criação de pelo menos 5 minutos, sem cobrança vinculada e sem reserva vigente (até 10 por execução,
+  orçamento de 40s). Resposta só com contagens: `{ ok, selected, linked, alreadyCharged, unconfirmed,
+  inProgress, nothing, conflicts, errors, ms }`.
+- `unconfirmed` persistente (a cobrança nunca aparece na busca) é recuperável pela conciliação manual,
+  nos mesmos termos do checkout: conferir no Asaas que não existe cobrança com a referência
+  `pack:<business_id>:<purchase_id>`, marcador com pelo menos 1 hora, nenhuma reserva vigente e
+  `select clear_pack_charge_creation('<purchase_id>', true);` — a compra volta a poder criar com a
+  **mesma** referência na próxima tentativa (retornos: `cleared`, `not_marked`, `locked`, `too_recent`,
+  `not_confirmed`, `not_open`).
+- Resultados de `purchasePack`: `charged` (com `checkoutUrl` e `dueDate` da cobrança), `in_progress`,
+  `unconfirmed`, `refused` (`no_customer`, `provider_conflict`, `unknown_business`, `plan_mismatch`,
+  `provider_refused`), `retry` (com o passo) e `conflict` (com o passo).
+- `method` é obrigatório e sem padrão, como na C4a: a forma de pagamento da compra avulsa é decisão de
+  produto em aberto; quem chama informa.
+- Testes: unitários de `purchasePack`/`reconcilePackPurchase` e do job de retomada (ordem
+  marca → criação provada; criação incerta sem segunda chamada; recusa comprovada sem resíduo);
+  SQL em `supabase/tests/pack_purchases.sql` (begin/marcador/vínculo/falha/claim/limpeza manual,
+  invariantes, permissões); integração `billing-pack-purchase.integration.test.ts` (Asaas simulado:
+  caminho feliz com concessão única, resposta perdida sem duplicar, retomada e recusa).
 
 ## Conciliação de checkout `unconfirmed` (procedimento do operador)
 
