@@ -64,3 +64,36 @@ export async function saveWhatsappCredentials(_prev: FormState, formData: FormDa
   revalidatePath("/configuracoes");
   return { success: "Credenciais salvas. Agora toque em Conectar para ler o QR code." };
 }
+
+/**
+ * Excluir conta (spec T06, E2/LGPD): só marca `businesses.deleted_at` — nada é apagado na hora.
+ * A purga definitiva roda no banco 30 dias depois (`purge_deleted_accounts`): apaga os dados
+ * pessoais (clientes, atendimentos, mensagens, cliques, conexão, templates, snapshots e
+ * importações), anonimiza a linha do negócio e preserva opt-outs e o histórico financeiro.
+ * A escrita usa o client admin depois da sessão validada porque o GRANT de UPDATE de
+ * `businesses` para `authenticated` não inclui `deleted_at` (a exclusão é só pelo servidor,
+ * como as demais escritas sensíveis). Efeito imediato já existente no schema: `my_business_id()`
+ * passa a devolver nulo, então as telas param de enxergar os dados do negócio (RLS).
+ */
+export async function deleteAccount(): Promise<{ error?: string; success?: string }> {
+  const { business } = await requireReadyBusiness();
+  if (business.deleted_at) return { error: "Esta conta já está marcada para exclusão." };
+
+  const { data, error } = await createAdminClient()
+    .from("businesses")
+    .update({ deleted_at: new Date().toISOString() })
+    .eq("id", business.id)
+    .is("deleted_at", null)
+    .select("id");
+  if (error) {
+    console.error("[settings.deleteAccount]", error.code, error.message);
+    return { error: GENERIC_ERROR };
+  }
+  if (!data?.length) return { error: "Esta conta já está marcada para exclusão." };
+
+  revalidatePath("/configuracoes");
+  return {
+    success:
+      "Conta marcada para exclusão. O acesso aos dados é encerrado agora e a exclusão definitiva acontece em até 30 dias.",
+  };
+}
