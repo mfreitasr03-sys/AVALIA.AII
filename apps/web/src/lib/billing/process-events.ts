@@ -6,6 +6,9 @@ import "server-only";
 // Para cada evento reservado (claim_billing_events, com lock_token):
 //   reconcile / dispute      → finish com reconcile_<motivo>  (sem efeito em créditos)
 //   financial                → resolve negócio, tipo, plano e ciclo → apply_payment_event → finish(resultado)
+//   assinatura anterior (C4f) → o negócio vem do histórico (billing_subscriptions); o banco aplica só os
+//                              efeitos permitidos sobre o pagamento daquela assinatura (a vigente não é
+//                              tocada) e conclui pagamentos desconhecidos em conciliação
 //   dados incoerentes        → finish com rejected_<motivo>   (fica na view de conciliação)
 //   sem vínculo ainda        → fail (pendente): o vínculo pode ser gravado logo depois (C4); esgotadas as
 //                              tentativas, o evento fica destacado como "exhausted" na view
@@ -118,9 +121,18 @@ async function decide(admin: AdminClient, provider: () => BillingProvider, event
 
   let cycle: { due: string; next: string } | null = null;
   if (target.kind === "subscription") {
-    const resolved = await resolveCycle(admin, provider, meta);
-    if ("fail" in resolved) return resolved;
-    cycle = resolved;
+    if (target.historical) {
+      // C4f: nunca consulta o provedor pela assinatura anterior (pode nem existir mais lá).
+      // Pagamento já registrado → o ciclo gravado (o banco o ignora no ramo histórico; serve de
+      // conferência). Pagamento desconhecido → sem ciclo: o banco conclui em conciliação.
+      const recorded = await recordedCycle(admin, meta);
+      if (recorded && "fail" in recorded) return recorded;
+      cycle = recorded;
+    } else {
+      const resolved = await resolveCycle(admin, provider, meta);
+      if ("fail" in resolved) return resolved;
+      cycle = resolved;
+    }
   }
 
   const args: ApplyArgs = {
@@ -145,7 +157,13 @@ async function decide(admin: AdminClient, provider: () => BillingProvider, event
 }
 
 type Target =
-  | { kind: "subscription"; businessId: string; plan: NonNullable<ReturnType<typeof planForSubscriptionAmount>> }
+  | {
+      kind: "subscription";
+      businessId: string;
+      plan: NonNullable<ReturnType<typeof planForSubscriptionAmount>>;
+      /** C4f: a assinatura do evento não é a vigente; o negócio veio do histórico. */
+      historical: boolean;
+    }
   | { kind: "pack"; businessId: string; plan: NonNullable<ReturnType<typeof planForSubscriptionAmount>>; credits: number }
   | { rejected: string }
   | { unlinked: string };
@@ -161,9 +179,22 @@ async function resolveTarget(admin: AdminClient, meta: AsaasEventMetadata): Prom
       .eq("provider_subscription_id", meta.subscription_id)
       .maybeSingle();
     if (error) throw new RetryLater(`subscriptions: ${error.code ?? "erro"}`);
-    if (!data) return { unlinked: "assinatura sem vínculo com negócio (provider_subscription_id)" };
-    if (data.provider_customer_id && data.provider_customer_id !== meta.customer_id) return { rejected: "rejected_customer_mismatch" };
-    return { kind: "subscription", businessId: data.business_id, plan };
+    if (data) {
+      if (data.provider_customer_id && data.provider_customer_id !== meta.customer_id) return { rejected: "rejected_customer_mismatch" };
+      return { kind: "subscription", businessId: data.business_id, plan, historical: false };
+    }
+    // C4f: assinatura substituída/encerrada — o histórico (billing_subscriptions, único por
+    // provedor + id da assinatura) identifica o negócio dono dela.
+    const { data: history, error: historyError } = await admin
+      .from("billing_subscriptions")
+      .select("business_id, provider_customer_id")
+      .eq("provider", BILLING_PROVIDER)
+      .eq("provider_subscription_id", meta.subscription_id)
+      .maybeSingle();
+    if (historyError) throw new RetryLater(`billing_subscriptions: ${historyError.code ?? "erro"}`);
+    if (!history) return { unlinked: "assinatura sem vínculo com negócio (provider_subscription_id)" };
+    if (history.provider_customer_id && history.provider_customer_id !== meta.customer_id) return { rejected: "rejected_customer_mismatch" };
+    return { kind: "subscription", businessId: history.business_id, plan, historical: true };
   }
 
   const pack = packForAmount(meta.amount_cents);
@@ -187,6 +218,24 @@ export function saoPauloDate(instant: string | Date): string {
   return SP_DATE.format(typeof instant === "string" ? new Date(instant) : instant);
 }
 
+/** Ciclo gravado em payments, se o pagamento já existe; null se ele ainda não foi registrado. */
+async function recordedCycle(
+  admin: AdminClient,
+  meta: AsaasEventMetadata,
+): Promise<{ due: string; next: string } | null | { fail: string }> {
+  const { data: existing, error } = await admin
+    .from("payments")
+    .select("period_start, period_end")
+    .eq("provider", BILLING_PROVIDER)
+    .eq("provider_payment_id", meta.payment_id)
+    .maybeSingle();
+  if (error) return { fail: `payments: ${error.code ?? "erro"}` };
+  if (existing?.period_start && existing.period_end) {
+    return { due: saoPauloDate(existing.period_start), next: saoPauloDate(existing.period_end) };
+  }
+  return null;
+}
+
 /**
  * Ciclo pelas datas reais.
  * - Pagamento JÁ REGISTRADO: usa o ciclo gravado em payments (period_start/period_end, meia-noite de
@@ -200,16 +249,8 @@ async function resolveCycle(
   provider: () => BillingProvider,
   meta: AsaasEventMetadata,
 ): Promise<{ due: string; next: string } | { fail: string }> {
-  const { data: existing, error } = await admin
-    .from("payments")
-    .select("period_start, period_end")
-    .eq("provider", BILLING_PROVIDER)
-    .eq("provider_payment_id", meta.payment_id)
-    .maybeSingle();
-  if (error) return { fail: `payments: ${error.code ?? "erro"}` };
-  if (existing?.period_start && existing.period_end) {
-    return { due: saoPauloDate(existing.period_start), next: saoPauloDate(existing.period_end) };
-  }
+  const recorded = await recordedCycle(admin, meta);
+  if (recorded) return recorded;
 
   const due = meta.original_due_date ?? meta.due_date;
   let charges;

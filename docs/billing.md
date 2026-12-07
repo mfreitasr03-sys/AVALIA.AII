@@ -190,8 +190,9 @@ chama `recoverBillingEvents` (`lib/billing/recover-events.ts`): lotes de 25 por 
 - Fora da C4a (divisão aprovada depois dela): troca de plano (C4b-1, implementada); pedido e reversão do
   cancelamento (C4b-2) e sua efetivação (C4b-3); expiração, tolerância e uso de pacotes após o fim da assinatura
   (C4d — implementada na etapa E1, ver §C4d abaixo); compra de pacotes (C4e — implementada na etapa E4, ver
-  §C4e abaixo); eventos de assinaturas anteriores pelo histórico (C4f). A reassinatura reutiliza o
-  cliente do Asaas e mantém o histórico; seus eventos tardios ficam na C4f. Tela de planos e de troca de plano:
+  §C4e abaixo); eventos de assinaturas anteriores pelo histórico (C4f — implementada na etapa E5, ver
+  §C4f abaixo). A reassinatura reutiliza o
+  cliente do Asaas e mantém o histórico; seus eventos tardios são tratados pela C4f. Tela de planos e de troca de plano:
   decisão de produto em aberto, sem etapa atribuída.
 
 ## Troca de plano agendada (C4b-1)
@@ -334,7 +335,7 @@ Implementado na etapa E1 (migração `20261214000000_subscription_lifecycle.sql`
     linha fica travada para sempre. O encerramento é só local/histórico: a linha encerrada é
     histórico local, o vínculo vigente em `subscriptions` não é apagado, cancelar a recorrência no
     provedor continua sendo a C4b-3 e um pagamento tardio segue o tratamento existente de eventos
-    (eventos de assinaturas anteriores são o território da C4f, ainda não implementada);
+    (eventos de assinaturas anteriores são o território da C4f, implementada na etapa E5);
   - mensagens em `paused_billing` cujo atendimento + espera passou de 72h → `skipped_stale`
     (a spec atribui essa transição à reativação; o worker já a fazia ao reavaliar a mensagem, e a
     varredura a torna independente da cadência de reavaliação).
@@ -423,6 +424,48 @@ Implementada na etapa E4 (migração `20261217000000_pack_purchases.sql`):
   SQL em `supabase/tests/pack_purchases.sql` (begin/marcador/vínculo/falha/claim/limpeza manual,
   invariantes, permissões); integração `billing-pack-purchase.integration.test.ts` (Asaas simulado:
   caminho feliz com concessão única, resposta perdida sem duplicar, retomada e recusa).
+
+## Eventos tardios de assinaturas anteriores (C4f)
+
+Implementado na etapa E5 (migração `20261218000000_late_events.sql` + roteamento em
+`lib/billing/process-events.ts`):
+
+- **Roteamento pelo histórico:** quando a assinatura do evento não é a vigente
+  (`subscriptions.provider_subscription_id`), o processador consulta `billing_subscriptions` por
+  `(provider, provider_subscription_id)` — único no banco, sem ambiguidade — e roteia ao negócio dono
+  daquela assinatura, com a mesma conferência de cliente do caminho vigente
+  (`rejected_customer_mismatch`). Sem linha no histórico, o evento segue `unlinked` como antes
+  (pendente até esgotar, visível na view de atenção). O banco refaz a conferência dentro de
+  `apply_payment_event`: assinatura diferente da vigente e fora do histórico **deste** negócio
+  continua `rejected_subscription`.
+- **Ciclo sem provedor:** para o alvo histórico, o processador nunca chama `listSubscriptionCharges`
+  (a assinatura anterior pode nem existir mais no Asaas): pagamento já registrado usa o ciclo gravado;
+  pagamento desconhecido vai sem ciclo, porque o banco conclui em conciliação antes de validar ciclo.
+- **Matriz de efeitos** (ramo histórico de `apply_payment_event`; a vigente nunca é tocada — sem
+  transição de status, sem `grace_until`, sem cota nova, sem mudar `provider_subscription_id`):
+
+  | Evento | Pagamento existente | Pagamento desconhecido |
+  | --- | --- | --- |
+  | `refunded` | aplicado: status `refunded` + revogação do saldo restante da concessão daquele pagamento (`reconcile_refund_without_confirmation` se ele nunca foi pago) | `reconcile_historical_payment` |
+  | `overdue` | aplicado só no pagamento (status `overdue`); a vigente **não** vira `past_due` | `reconcile_historical_payment` |
+  | `canceled` | aplicado só no pagamento (mesmas respostas do caminho vigente) | `reconcile_historical_payment` |
+  | `confirmed` | o fato é registrado no pagamento (`paid` + `paid_at`), **sem** concessão e sem avançar a vigente: `reconcile_historical_payment` | `reconcile_historical_payment` |
+
+  Pagamento desconhecido **não é registrado** em `payments` e não gera crédito: a assinatura que
+  pagaria já foi substituída/encerrada. O evento concluído com `reconcile_historical_payment` fica na
+  `billing_events_attention` como `reconciliation`, para a decisão humana (estorno no provedor ou
+  ajuste manual de crédito). O mesmo vale para a confirmação tardia de um pagamento existente: o
+  dinheiro é fato, mas conceder cota de um ciclo de uma assinatura encerrada é decisão de conciliação,
+  não automática.
+- **Sem regressão na vigente:** o caminho da assinatura vigente é o mesmo de antes (a migração só
+  desvia quando a assinatura do evento difere da vigente **e** consta do histórico do negócio);
+  eventos que não são de pagamento (`SUBSCRIPTION_*` etc.) seguem o tratamento atual (ignorados na
+  normalização, nem entram na fila) — os `SUBSCRIPTION_*` da vigente são território da C4b-3.
+- Testes: SQL em `supabase/tests/late_events.sql` (estorno tardio com revogação da cota, vencimento
+  sem `past_due` na vigente, confirmação tardia sem concessão, pagamento desconhecido em conciliação,
+  `rejected_mismatch`, histórico de outro negócio recusado e regressão do caminho vigente);
+  integração `billing-late-events.integration.test.ts` (webhook de ponta a ponta, incluindo a prova
+  de que o Asaas não é consultado pela assinatura anterior).
 
 ## Conciliação de checkout `unconfirmed` (procedimento do operador)
 
