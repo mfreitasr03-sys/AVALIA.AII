@@ -189,7 +189,7 @@ chama `recoverBillingEvents` (`lib/billing/recover-events.ts`): lotes de 25 por 
 - Pagador: nome, CPF/CNPJ (normalizado para dígitos) e e-mail só vão ao Asaas; nunca são gravados nem registrados.
 - Fora da C4a (divisão aprovada depois dela): troca de plano (C4b-1, implementada); pedido e reversão do
   cancelamento (C4b-2) e sua efetivação (C4b-3); expiração, tolerância e uso de pacotes após o fim da assinatura
-  (C4d); compra de pacotes (C4e); eventos de assinaturas anteriores pelo histórico (C4f). A reassinatura reutiliza o
+  (C4d — implementada na etapa E1, ver §C4d abaixo); compra de pacotes (C4e); eventos de assinaturas anteriores pelo histórico (C4f). A reassinatura reutiliza o
   cliente do Asaas e mantém o histórico; seus eventos tardios ficam na C4f. Tela de planos e de troca de plano:
   decisão de produto em aberto, sem etapa atribuída.
 
@@ -277,6 +277,67 @@ O pagamento desse valor é registrado **sem franquia** e cai na conciliação. N
      validade do ciclo pago, com referência ao pagamento no chamado);
    - ou **estorno** do pagamento no Asaas (o evento de estorno é processado normalmente).
    Depois, marcar o evento como conciliado (`resolved_at`). Nunca reprocessar o evento para "forçar" a franquia.
+
+## Ciclo de vida e pacotes pós-fim (C4d)
+
+Implementado na etapa E1 (migração `20261214000000_subscription_lifecycle.sql`):
+
+- **Pacotes pós-fim (corrige a divergência banco × envio):** o pacote tem validade própria (30 dias) e
+  vale em qualquer status da assinatura — regra que já existia no banco (`credit_grant_eligible`,
+  C4a). O que faltava era o envio respeitá-la: `decide.ts` barrava por status antes dos créditos.
+  Agora o worker consulta `available_pack_credits(business_id)` (saldo só de pacotes, mesma
+  elegibilidade do banco) e passa o sinal por origem ao `decide`: negócio `expired`/`canceled`
+  **com** pacote válido e saldo envia (a reserva atômica confirma — nesses status, só o pacote é
+  elegível); **sem** pacote, continua `paused_billing` (RN-16). Nos demais status o comportamento
+  não muda. Mensagens de teste do dono não usam pacote (continuam barradas em `expired`/`canceled`).
+  - **Divergência D5 (spec RN-16 × data-model):** a RN-16 diz que em `expired`/`canceled` novas
+    mensagens ficam `paused_billing`, e o data-model/C4a diz que o pacote vale em qualquer status.
+    **Prevalece a regra do pacote** (decisão deliberada e testada na C4a): a frase da RN-16 vale
+    para mensagens sem pacote. A spec precisará de emenda registrando essa exceção — a emenda é
+    uma etapa documental própria; esta etapa não reescreve a spec.
+- **Job de expiração/tolerância:** `GET|POST /api/jobs/subscription-lifecycle` (`Bearer <CRON_SECRET>`,
+  a cada hora — `supabase/cron/schedule-subscription-lifecycle.sql`) chama `run_subscription_lifecycle()`:
+  - `trialing` com `trial_ends_at` vencido → `expired`;
+  - `past_due` com `grace_until` vencido (ou nulo) → `canceled` (RN-16), com `canceled_at`;
+    `trialing` com trial vencido → `expired`. Ao transicionar para status terminal
+    (`expired`/`canceled`), as linhas **`active` e `pending`** de `billing_subscriptions` sem
+    reserva vigente (`checkout_locked_until` nulo/vencido) são encerradas (`ended`), o que destrava
+    a reassinatura por `begin_subscription_checkout` (antes: `previous_open`/`already_subscribed`
+    para sempre — qualquer linha aberta, inclusive uma `pending` de checkout abandonado, trava o
+    `begin` em `canceled`/`expired`; a `pending` preservada **não** é uma tentativa retomável, pois
+    sem `ok` do `begin` não há token novo e o vínculo exige o token da reserva vigente). Linha com
+    reserva vigente (checkout em voo) **não** é encerrada; `pending` com marcador de criação
+    (`*_create_started_at`) só é encerrada com marcador de mais de 1 hora (mesmo critério da
+    limpeza manual da C4a), porque encerrar a linha inviabiliza `clear_checkout_creation`
+    (`not_open`) justamente na janela em que uma criação no provedor pode estar em curso. A mesma
+    varredura faz **saneamento** idempotente: negócio que já está em `expired`/`canceled` com linha
+    aberta encerrável tem a linha encerrada (contada em `billing_rows_ended`), de modo que nenhuma
+    linha fica travada para sempre. O encerramento é só local/histórico: a linha encerrada é
+    histórico local, o vínculo vigente em `subscriptions` não é apagado, cancelar a recorrência no
+    provedor continua sendo a C4b-3 e um pagamento tardio segue o tratamento existente de eventos
+    (eventos de assinaturas anteriores são o território da C4f, ainda não implementada);
+  - mensagens em `paused_billing` cujo atendimento + espera passou de 72h → `skipped_stale`
+    (a spec atribui essa transição à reativação; o worker já a fazia ao reavaliar a mensagem, e a
+    varredura a torna independente da cadência de reavaliação).
+  - Resposta só com contagens: `{ ok, trialExpired, graceCanceled, billingRowsEnded, stalePaused, ms }`.
+  - Testes SQL: `supabase/tests/lifecycle.sql` (trial vencido expira; tolerância vencida cancela e a
+    reassinatura volta a ser aceita; reassinatura após trial expirado com linha `active` e com linha
+    `pending`; saneamento de linha aberta em negócio já terminal; `reserve_credit` em
+    `expired`/`canceled` consumindo só o pacote e `ineligible` sem pacote; pacote vencido com saldo
+    de pacote 0; idempotência; permissões).
+- **Emenda à constraint de vínculo de `billing_subscriptions` (correção de desenho da E1):** a
+  constraint da C4a, `(status = 'pending') = (provider_subscription_id is null)`, supunha que só
+  linhas `active` viram `ended` — uma `pending` encerrada (sem id por definição) a violava sempre
+  (bug exposto pela suíte SQL ao encerrar a primeira `pending`). A própria migration da E1
+  (ainda não aplicada em nenhum ambiente) substitui a constraint por
+  `billing_subscriptions_status_link_check`, com a invariante separada por status: `pending` →
+  `provider_subscription_id` nulo; `active` → id presente; `ended` → qualquer um dos dois
+  (`active` encerrada tem id; `pending` encerrada não tem — tentativa encerrada sem assinatura
+  no provedor). A constraint `(status = 'ended') = (ended_at is not null)` não muda, e nenhuma
+  função depende da forma antiga: `begin`/`link`/`mark`/`clear`/`release` e a troca de plano
+  testam o status explicitamente, sem inferir status da ausência do id nesta tabela.
+- **Continua fora da C4d:** cancelamento a pedido e sua efetivação no provedor (C4b-2/C4b-3, gated
+  pela homologação sandbox); avisos de trial dos dias 5/7 (job `/api/jobs/trial`, ainda planejado).
 
 ## Conciliação de checkout `unconfirmed` (procedimento do operador)
 

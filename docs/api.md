@@ -129,12 +129,15 @@ Implementado: `GET|POST /api/jobs/send` com `Authorization: Bearer <CRON_SECRET>
 
 Implementado: `GET|POST /api/jobs/billing-events` com `Authorization: Bearer <CRON_SECRET>`, a cada 5 minutos (`supabase/cron/schedule-billing-events.sql`). Resposta só com contagens: `{ ok, claimed, finished, failed, lost, batches, attention: { retrying, exhausted, reconciliation }, ms }`; `401` sem o segredo; `500` se a fila ou a view falharem.
 
+Implementado: `GET|POST /api/jobs/subscription-lifecycle` com `Authorization: Bearer <CRON_SECRET>`, a cada hora (`supabase/cron/schedule-subscription-lifecycle.sql`). Chama `run_subscription_lifecycle()` (C4d): transições vencidas da RN-16 (`trialing` → `expired`; `past_due` além da tolerância → `canceled`, encerrando a linha ativa do histórico) e `paused_billing` com mais de 72h → `skipped_stale`. Resposta só com contagens: `{ ok, trialExpired, graceCanceled, billingRowsEnded, stalePaused, ms }`; `401` sem o segredo; `500` se a função falhar.
+
 | Job | Frequência | Rota | O que faz |
 | --- | --- | --- | --- |
 | Worker de envio | a cada 1 min | `/api/jobs/send` | Processa a fila na ordem de checagem da `spec.md` §5 |
 | Eventos financeiros | a cada 5 min | `/api/jobs/billing-events` | Retoma pendentes de `webhook_events` (C3d, `docs/billing.md`) |
+| Ciclo de vida da assinatura | a cada 1 h | `/api/jobs/subscription-lifecycle` | Transições vencidas da RN-16 e `paused_billing` > 72h → `skipped_stale` (C4d, `docs/billing.md`) |
 | Avaliações | diário, 6h | `/api/jobs/reviews` (planejado, não implementado) | Grava `review_snapshots` (RN-15) |
-| Trial | diário, 9h | `/api/jobs/trial` (planejado, não implementado) | Avisos dos dias 5 e 7; marca `expired` (RN-16) |
+| Trial | diário, 9h | `/api/jobs/trial` (planejado, não implementado) | Só os avisos dos dias 5 e 7 — marcar `expired` (RN-16) é do job de ciclo de vida (C4d, implementado) |
 | Retenção de cliques | diário, 3h17 (Brasília) | pg_cron → `purge_click_events()` (implementado; `supabase/cron/schedule-cleanup.sql`) | Apaga `click_events` com mais de 90 dias (LGPD) |
 | Limpeza | diário, 3h | `/api/jobs/cleanup` (planejado) | `skipped_stale` (> 72h) e contas excluídas há 30 dias |
 

@@ -57,7 +57,7 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
 
   const window = businessWindow(business);
   const duplicateSince = new Date(now.getTime() - SEND_RULES.duplicateWindowDays * DAY_MS).toISOString();
-  const [optOut, recent, recentUncertain, sentThisMonth, sentToday, availableCredits] = await Promise.all([
+  const [optOut, recent, recentUncertain, sentThisMonth, sentToday, availableCredits, packCredits] = await Promise.all([
     admin
       .from("opt_outs")
       .select("id")
@@ -102,6 +102,14 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
           if (r.error) throw new Error(`available_credits: ${r.error.code ?? r.error.message}`);
           return r.data ?? 0;
         }),
+    // C4d: saldo só de pacotes (validade própria, qualquer status). Teste do dono não usa pacote:
+    // 0 mantém o comportamento anterior (teste em expired/canceled continua paused_billing).
+    message.is_test
+      ? Promise.resolve(0)
+      : admin.rpc("available_pack_credits", { p_business_id: businessId }).then((r) => {
+          if (r.error) throw new Error(`available_pack_credits: ${r.error.code ?? r.error.message}`);
+          return r.data ?? 0;
+        }),
   ]);
 
   const decision: Decision = decideMessage({
@@ -113,6 +121,7 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
     subscriptionStatus: subscription?.status ?? null,
     trialEndsAt: subscription?.trial_ends_at ? new Date(subscription.trial_ends_at) : null,
     availableCredits,
+    packCredits,
     sentThisMonth,
     monthlyLimit: business.monthly_send_limit,
     sentToday,
