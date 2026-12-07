@@ -55,6 +55,16 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
     loadTemplate(admin, businessId, message.template_id),
   ]);
 
+  // E2.1 (follow-up M1 da E2): segunda barreira contra envio de conta excluída. O claim no
+  // banco já não reserva mensagem de negócio com deleted_at, mas uma mensagem reservada um
+  // instante antes da exclusão chegaria até aqui — não envia e encerra como 'canceled'
+  // (status terminal já existente), em vez de devolvê-la à fila.
+  if (business.deleted_at) {
+    const reason = "Conta excluída pelo dono; envio cancelado.";
+    await update(admin, message.id, { status: "canceled", failed_reason: reason });
+    return { messageId: message.id, result: "skipped", detail: reason };
+  }
+
   const window = businessWindow(business);
   const duplicateSince = new Date(now.getTime() - SEND_RULES.duplicateWindowDays * DAY_MS).toISOString();
   const [optOut, recent, recentUncertain, sentThisMonth, sentToday, availableCredits, packCredits] = await Promise.all([
