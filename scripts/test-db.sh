@@ -110,6 +110,14 @@ if [ -f "$ROOT/supabase/tests/late_events.sql" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Reativação do vínculo após pagamento tardio (E5.1, A-1 do scan 2026-12-08)
+# ---------------------------------------------------------------------------
+if [ -f "$ROOT/supabase/tests/reactivation.sql" ]; then
+  echo "== reativação do vínculo após pagamento tardio"
+  $PSQL -f "$ROOT/supabase/tests/reactivation.sql"
+fi
+
+# ---------------------------------------------------------------------------
 # Envio incerto: send_uncertain só sai com confirmação
 # ---------------------------------------------------------------------------
 if [ -f "$ROOT/supabase/tests/uncertain.sql" ]; then

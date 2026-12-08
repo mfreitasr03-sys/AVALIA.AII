@@ -356,6 +356,26 @@ Implementado na etapa E1 (migração `20261214000000_subscription_lifecycle.sql`
   no provedor). A constraint `(status = 'ended') = (ended_at is not null)` não muda, e nenhuma
   função depende da forma antiga: `begin`/`link`/`mark`/`clear`/`release` e a troca de plano
   testam o status explicitamente, sem inferir status da ausência do id nesta tabela.
+- **Reativação do vínculo após pagamento tardio (correção E5.1, achado ALTO A-1 do scan de
+  auditoria completa de 2026-12-08; migração `20261219000000_reactivate_link_on_late_payment.sql`,
+  que redefine `apply_payment_event`):** o encerramento da linha na expiração do trial deixava
+  um buraco: o cliente pagava a 1ª cobrança depois do trial (o vencimento dela é a própria data
+  de fim do trial — caminho normal), `apply_payment_event` reativava a assinatura para `active`,
+  mas a linha do histórico continuava `ended` — `request_plan_change` devolvia `not_linked` e
+  `begin_subscription_checkout` devolvia `already_subscribed`, e o cliente pagante ficava travado
+  para sempre na troca de plano. A correção é no `apply_payment_event`: no mesmo `IF` que reativa
+  a assinatura (pagamento confirmado do ciclo vigente), a linha `ended` da própria assinatura
+  vigente volta para `active` (com `ended_at` limpo), **só se não houver outra linha aberta do
+  negócio** — a guarda cobre a corrida em que um novo checkout foi iniciado enquanto `expired`
+  (sem ela, a reativação violaria o índice único de uma linha aberta por negócio e o evento
+  falharia; com ela, a linha antiga fica encerrada e o checkout em voo segue). O ramo histórico
+  (C4f) nunca reativa vínculo: ele só existe quando o id do evento difere do vigente. Assinatura
+  `canceled` também não reativa por pagamento (o ramo confirmed retorna
+  `reconcile_canceled_subscription` antes do `UPDATE` — a reassinatura por `begin` continua sendo
+  o caminho, como a E1 provou). Invariante restaurada: linha aberta ⟺ assinatura não-terminal.
+  Testes SQL: `supabase/tests/reactivation.sql` (cenário A-1 de ponta a ponta até o pedido de
+  troca aceito; regressão E1/A1 sem pagamento; corrida com checkout em voo; regressão E5 de
+  tardio de assinatura antiga; `canceled` preservado).
 - **Continua fora da C4d:** cancelamento a pedido e sua efetivação no provedor (C4b-2/C4b-3, gated
   pela homologação sandbox); avisos de trial dos dias 5/7 (job `/api/jobs/trial`, ainda planejado).
 
