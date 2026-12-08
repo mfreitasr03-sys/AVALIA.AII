@@ -157,6 +157,94 @@ select pg_temp.check('R5: linha continua encerrada',
 select pg_temp.check('R5: reassinatura aceita após cancelamento (begin = ok)',
   (select status from begin_subscription_checkout(pg_temp.biz('E'), 'essencial')) = 'ok');
 
+-- ---------------------------------------------------------------- M-3 — pagamento de conta excluída não concede nem reativa
+-- (emenda no mesmo pacote E5.1; achado médio M-3 do scan de auditoria completa)
+insert into auth.users values
+  ('00000000-0000-0000-0000-0000000009a6', '{"business_name":"Reativ F"}'),
+  ('00000000-0000-0000-0000-0000000009a7', '{"business_name":"Reativ G"}'),
+  ('00000000-0000-0000-0000-0000000009a8', '{"business_name":"Reativ H"}'),
+  ('00000000-0000-0000-0000-0000000009a9', '{"business_name":"Reativ I"}');
+
+-- M3-F: pacote de conta excluída → conciliação, fato registrado, sem concessão
+update businesses set deleted_at = now() where id = pg_temp.biz('F');
+create temp table m3f (v text);
+grant all on m3f to service_role;
+insert into m3f select apply_payment_event('asaas', 'confirmed', 'pay_R1F_PACK', pg_temp.biz('F'), 'pack',
+  'essencial', 800, 5, null, null, null, now());
+select pg_temp.check('M3-F: pacote de conta excluída vai para conciliação',
+  (select v from m3f) = 'reconcile_deleted_account');
+select pg_temp.check('M3-F: fato registrado (pagamento paid)',
+  (select status from payments where provider_payment_id = 'pay_R1F_PACK') = 'paid');
+select pg_temp.check('M3-F: nenhuma concessão do pacote',
+  not exists (select 1 from credit_grants g join payments p on p.id = g.payment_id where p.provider_payment_id = 'pay_R1F_PACK'));
+select pg_temp.check('M3-F: assinatura segue trialing (sem reativação nem plano)',
+  (pg_temp.sub('F')).status = 'trialing');
+
+-- M3-G: assinatura past_due de conta excluída → conciliação, sem reativação nem cota
+update subscriptions set status = 'past_due', plan = 'essencial', grace_until = now() - interval '1 hour',
+       billing_provider = 'asaas', provider_customer_id = 'cus_R1G', provider_subscription_id = 'sub_R1G'
+ where business_id = pg_temp.biz('G');
+update businesses set deleted_at = now() where id = pg_temp.biz('G');
+create temp table m3g (v text);
+grant all on m3g to service_role;
+insert into m3g select apply_payment_event('asaas', 'confirmed', 'pay_R1G_C1', pg_temp.biz('G'), 'subscription',
+  'essencial', 2990, null, (current_date - 1), (current_date + interval '1 month')::date, 'sub_R1G', now());
+select pg_temp.check('M3-G: assinatura de conta excluída vai para conciliação',
+  (select v from m3g) = 'reconcile_deleted_account');
+select pg_temp.check('M3-G: assinatura segue past_due (sem reativação)',
+  (pg_temp.sub('G')).status = 'past_due');
+select pg_temp.check('M3-G: nenhuma cota do ciclo concedida',
+  not exists (select 1 from credit_grants g join payments p on p.id = g.payment_id where p.provider_payment_id = 'pay_R1G_C1'));
+
+-- M3-H: estorno de conta excluída CONTINUA aplicado (dinheiro saindo, não crédito entrando)
+update subscriptions set status = 'active', plan = 'essencial', billing_provider = 'asaas',
+       provider_customer_id = 'cus_R1H', provider_subscription_id = 'sub_R1H',
+       current_period_start = (date '2027-03-10')::timestamp at time zone 'America/Sao_Paulo',
+       current_period_end = (date '2027-04-10')::timestamp at time zone 'America/Sao_Paulo'
+ where business_id = pg_temp.biz('H');
+create temp table m3h (v text);
+grant all on m3h to service_role;
+insert into m3h select apply_payment_event('asaas', 'confirmed', 'pay_R1H_C1', pg_temp.biz('H'), 'subscription',
+  'essencial', 2990, null, '2027-03-10', '2027-04-10', 'sub_R1H', now());
+select pg_temp.check('M3-H: confirmação antes da exclusão é aplicada', (select v from m3h) = 'applied');
+update businesses set deleted_at = now() where id = pg_temp.biz('H');
+create temp table m3h2 (v text);
+grant all on m3h2 to service_role;
+insert into m3h2 select apply_payment_event('asaas', 'refunded', 'pay_R1H_C1', pg_temp.biz('H'), 'subscription',
+  'essencial', 2990, null, '2027-03-10', '2027-04-10', 'sub_R1H', now());
+select pg_temp.check('M3-H: estorno de conta excluída continua aplicado', (select v from m3h2) = 'applied');
+select pg_temp.check('M3-H: pagamento marcado refunded',
+  (select status from payments where provider_payment_id = 'pay_R1H_C1') = 'refunded');
+select pg_temp.check('M3-H: saldo restante da concessão revogado',
+  exists (select 1 from credit_ledger l join credit_grants g on g.id = l.grant_id join payments p on p.id = g.payment_id
+           where p.provider_payment_id = 'pay_R1H_C1' and l.entry_type = 'revoke' and l.amount < 0));
+
+-- M3-I: evento histórico de conta excluída inalterado (ramo C4f não é alcançado pela guarda)
+update subscriptions set status = 'active', plan = 'profissional', billing_provider = 'asaas',
+       provider_customer_id = 'cus_R1I', provider_subscription_id = 'sub_R1I_NEW',
+       current_period_start = (date '2027-03-10')::timestamp at time zone 'America/Sao_Paulo',
+       current_period_end = (date '2027-04-10')::timestamp at time zone 'America/Sao_Paulo'
+ where business_id = pg_temp.biz('I');
+insert into billing_subscriptions (business_id, provider, plan, status, provider_customer_id, provider_subscription_id, linked_at, ended_at)
+values (pg_temp.biz('I'), 'asaas', 'essencial', 'ended', 'cus_R1I', 'sub_R1I_OLD', (date '2026-11-10')::timestamp at time zone 'America/Sao_Paulo', (date '2027-03-01')::timestamp at time zone 'America/Sao_Paulo'),
+       (pg_temp.biz('I'), 'asaas', 'profissional', 'active', 'cus_R1I', 'sub_R1I_NEW', (date '2027-03-01')::timestamp at time zone 'America/Sao_Paulo', null);
+insert into payments (business_id, provider, provider_payment_id, kind, plan, amount_cents, status, period_start, period_end)
+values (pg_temp.biz('I'), 'asaas', 'pay_R1I_OLD', 'subscription', 'essencial', 2990, 'pending',
+        (date '2027-02-10')::timestamp at time zone 'America/Sao_Paulo',
+        (date '2027-03-10')::timestamp at time zone 'America/Sao_Paulo');
+create temp table istate (v text);
+insert into istate select pg_temp.substate('I');
+update businesses set deleted_at = now() where id = pg_temp.biz('I');
+create temp table m3i (v text);
+grant all on m3i to service_role;
+insert into m3i select apply_payment_event('asaas', 'confirmed', 'pay_R1I_OLD', pg_temp.biz('I'), 'subscription',
+  'essencial', 2990, null, '2027-02-10', '2027-03-10', 'sub_R1I_OLD', now());
+select pg_temp.check('M3-I: confirmação tardia de conta excluída segue o comportamento histórico',
+  (select v from m3i) = 'reconcile_historical_payment');
+select pg_temp.check('M3-I: vigente intocada', pg_temp.substate('I') = (select v from istate));
+select pg_temp.check('M3-I: confirmação tardia NÃO concede cota',
+  not exists (select 1 from credit_grants g join payments p on p.id = g.payment_id where p.provider_payment_id = 'pay_R1I_OLD'));
+
 -- ---------------------------------------------------------------- permissões
 set role authenticated;
 set request.jwt.claim.sub = '00000000-0000-0000-0000-0000000009a1';

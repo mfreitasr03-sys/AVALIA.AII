@@ -26,6 +26,16 @@
 --
 -- A função é redefinida por inteiro (mesma assinatura, corpo da E5 + o bloco marcado E5.1);
 -- o caminho vigente fora do bloco é idêntico ao de 20261218000000_late_events.sql.
+--
+-- Emenda M-3 (mesmo pacote, antes do merge; achado médio M-3 do scan, avaliado na auditoria
+-- da E5.1): o ramo 'confirmed' do caminho corrente consulta businesses.deleted_at logo após
+-- registrar o pagamento como 'paid' e antes de qualquer concessão. Conta excluída → retorno
+-- 'reconcile_deleted_account' (conciliação humana, sem crédito e sem reativação). Estorno de
+-- conta excluída continua aplicado (ramo 'refunded', fora da guarda) e o ramo histórico (C4f)
+-- já não concedia — nenhum dos dois muda. Resíduo aceito e registrado: 'overdue' de conta
+-- excluída só marcaria past_due + tolerância numa assinatura que ninguém mais usa (sem crédito,
+-- sem reativação, sem envio pela E2.1 e sem troca de plano, que já filtra deleted_at) — inerte,
+-- fora do escopo mínimo.
 
 create or replace function apply_payment_event(
   p_provider text,
@@ -51,6 +61,7 @@ declare
   was_paid boolean;
   expected_plan boolean;
   v_historical boolean := false;
+  v_deleted_at timestamptz;
   v_start timestamptz;
   v_end timestamptz;
   prev_end timestamptz;
@@ -212,6 +223,22 @@ begin
     if pay.status = 'paid' then return 'duplicate'; end if;
     if pay.status in ('refunded', 'canceled') then return 'ignored_stale'; end if;
     update payments set status = 'paid', paid_at = happened_at, updated_at = now() where id = pay.id;
+
+    -- E5.1 (M-3 do scan de auditoria completa, 2026-12-08): pagamento de conta excluída não
+    -- concede crédito nem reativa a assinatura. O fato (dinheiro recebido) já foi registrado
+    -- acima como 'paid'; o que se bloqueia é o benefício. Um único IF cobre pacote, cota de
+    -- ciclo e reativação (que vem depois, no mesmo IF de avanço de período). O retorno
+    -- reconcile_* flui para a view de atenção via finish_billing_event (genérico para
+    -- ^(reconcile|rejected)_), sem tocar o TS — e é o destino certo: dinheiro recebido de conta
+    -- excluída é item de conciliação (possível devolução), não aplicação automática. A leitura
+    -- de businesses.deleted_at acontece sob a mesma serialização dos eventos do negócio (o lock
+    -- FOR UPDATE na linha de subscriptions, tomado no início da função); deleted_at nunca é
+    -- limpo por nenhum escritor, então retry nunca mudaria o resultado — concluir, não pendurar.
+    -- Estorno (ramo refunded) NÃO passa por aqui e continua aplicado. Limite honesto: a guarda
+    -- estanca o dano local (crédito + reativação de conta purgada); não cancela a recorrência no
+    -- provedor (isso é a C4b-3) — a exclusão não deve ser vendida como "cancelamento da cobrança".
+    select deleted_at into v_deleted_at from businesses where id = p_business_id;
+    if v_deleted_at is not null then return 'reconcile_deleted_account'; end if;
 
     if p_kind = 'pack' then
       insert into credit_grants (business_id, source, plan, payment_id, quantity, valid_from, expires_at)
