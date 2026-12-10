@@ -102,6 +102,14 @@ if [ -f "$ROOT/supabase/tests/cancellation.sql" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Efetivação do cancelamento no provedor (C4b-3, E8)
+# ---------------------------------------------------------------------------
+if [ -f "$ROOT/supabase/tests/effectuate.sql" ]; then
+  echo "== efetivação do cancelamento no provedor"
+  $PSQL -f "$ROOT/supabase/tests/effectuate.sql"
+fi
+
+# ---------------------------------------------------------------------------
 # Limpeza LGPD (E2): purga de contas excluídas e de mensagens descartadas
 # ---------------------------------------------------------------------------
 if [ -f "$ROOT/supabase/tests/cleanup.sql" ]; then

@@ -219,3 +219,91 @@ describe("normalizeAsaasEvent: propriedades herdadas do JavaScript", () => {
   });
 });
 
+
+describe("normalizeAsaasEvent: eventos de assinatura (C4b-3/E8)", () => {
+  // Corpo no formato do webhook do Asaas para eventos de assinatura.
+  function subBody(event: string, subscription: Record<string, unknown> = {}) {
+    return {
+      id: `evt_${event}`,
+      event,
+      dateCreated: "2027-01-31 10:15:00",
+      subscription: {
+        id: "sub_7",
+        customer: "cus_9",
+        status: "ACTIVE",
+        value: 29.9,
+        nextDueDate: "2027-02-28",
+        cycle: "MONTHLY",
+        billingType: "CREDIT_CARD",
+        deleted: false,
+        externalReference: "biz-1",
+        ...subscription,
+      },
+    };
+  }
+
+  it.each([
+    ["SUBSCRIPTION_CREATED", "created"],
+    ["SUBSCRIPTION_UPDATED", "updated"],
+    ["SUBSCRIPTION_INACTIVATED", "inactivated"],
+    ["SUBSCRIPTION_DELETED", "deleted"],
+  ])("%s → subscription/%s, com os fatos da assinatura", (event, action) => {
+    expect(ok(subBody(event))).toMatchObject({
+      kind: "subscription",
+      action,
+      subscription: {
+        subscriptionId: "sub_7",
+        customerId: "cus_9",
+        status: "ACTIVE",
+        amountCents: 2990,
+        nextDueDate: "2027-02-28",
+        deleted: false,
+      },
+    });
+  });
+
+  it("SUBSCRIPTION_CANCELED não existe no provedor → ignored/unknown (premissa corrigida)", () => {
+    expect(ok(subBody("SUBSCRIPTION_CANCELED"))).toMatchObject({ kind: "ignored", reason: "unknown" });
+  });
+
+  it("eventos de Split de assinatura → ignored/irrelevant (sem split)", () => {
+    for (const event of ["SUBSCRIPTION_SPLIT_CREATED", "SUBSCRIPTION_SPLIT_UPDATED", "SUBSCRIPTION_SPLIT_REMOVED"]) {
+      expect(ok(subBody(event))).toMatchObject({ kind: "ignored", reason: "irrelevant" });
+    }
+  });
+
+  it("outro SUBSCRIPTION_* desconhecido → ignored/unknown", () => {
+    expect(ok(subBody("SUBSCRIPTION_FROZEN"))).toMatchObject({ kind: "ignored", reason: "unknown" });
+  });
+
+  it("evento de assinatura sem o objeto subscription → inválido", () => {
+    const r = normalizeAsaasEvent({ id: "evt", event: "SUBSCRIPTION_UPDATED", dateCreated: "2027-01-31 10:15:00" });
+    expect(r.ok).toBe(false);
+  });
+
+  it("evento de assinatura sem value/nextDueDate → inválido", () => {
+    const r = normalizeAsaasEvent(subBody("SUBSCRIPTION_UPDATED", { value: undefined, nextDueDate: undefined }));
+    expect(r.ok).toBe(false);
+  });
+
+  it("SUBSCRIPTION_DELETED traz deleted=true", () => {
+    expect(ok(subBody("SUBSCRIPTION_DELETED", { deleted: true, status: "ACTIVE" }))).toMatchObject({
+      kind: "subscription",
+      action: "deleted",
+      subscription: { deleted: true },
+    });
+  });
+
+  it("nenhum dado pessoal do corpo vai para o evento normalizado", () => {
+    const e = ok({
+      ...subBody("SUBSCRIPTION_UPDATED"),
+      subscription: {
+        ...(subBody("SUBSCRIPTION_UPDATED").subscription as Record<string, unknown>),
+        customerName: "Ana Souza",
+        email: "ana@salao.test",
+      },
+    });
+    expect(JSON.stringify(e)).not.toContain("Ana Souza");
+    expect(JSON.stringify(e)).not.toContain("ana@salao.test");
+  });
+});

@@ -23,10 +23,10 @@ Valores em centavos; datas `YYYY-MM-DD`; retornos normalizados, sem dados pessoa
 | --- | --- |
 | `createCustomer`, `getCustomer`, `findCustomerByExternalReference` | `POST /customers`, `GET /customers/{id}`, `GET /customers?externalReference=` |
 | `createSubscription`, `getSubscription`, `findSubscriptionByExternalReference` | `POST /subscriptions` (ciclo `MONTHLY`), `GET /subscriptions/{id}`, `GET /subscriptions?externalReference=` |
-| `updateSubscription` (valor, descrição, `endDate`, `updatePendingCharges`) | `PUT /subscriptions/{id}` (`updatePendingPayments`); `endDate` limita a recorrência (E7, sem chamadores — a efetivação do cancelamento é a C4b-3/E8; `endDate: null` limpa o fim) |
-| `cancelSubscription` | `DELETE /subscriptions/{id}` |
+| `updateSubscription` (valor, descrição, `endDate`, `updatePendingCharges`) | `PUT /subscriptions/{id}` (`updatePendingPayments`); `endDate` limita a recorrência (C4b-3/E8: efetivação do cancelamento — `endDate = cancel_at − 1`; `endDate: null` limpa o fim na reversão) |
+| `cancelSubscription` | `DELETE /subscriptions/{id}` (C4b-3/E8: só o caminho de parada imediata — ciclo pago já encerrado ou assinatura já cancelada localmente, M-1) |
 | `createCharge`, `getCharge`, `findChargeByExternalReference` | `POST /payments`, `GET /payments/{id}`, `GET /payments?externalReference=`; `BillingCharge` traz `paymentDate` (data do pagamento, nula enquanto pendente) |
-| `deleteCharge`, `restoreCharge` | `DELETE /payments/{id}`, `POST /payments/{id}/restore` (E7, sem chamadores — a efetivação do cancelamento é a C4b-3/E8) |
+| `deleteCharge`, `restoreCharge` | `DELETE /payments/{id}`, `POST /payments/{id}/restore` (C4b-3/E8: remoção das cobranças futuras na efetivação; restore na limpeza da reversão) |
 | `listSubscriptionCharges(subscriptionId, { status? })` | `GET /subscriptions/{id}/payments` (paginado; ordenado por vencimento) |
 
 ### Ressalvas da documentação do Asaas (pré-requisitos da etapa C4)
@@ -39,10 +39,11 @@ Valores em centavos; datas `YYYY-MM-DD`; retornos normalizados, sem dados pessoa
   (upgrade/downgrade).
 - **`cancelSubscription`:** o `DELETE /subscriptions/{id}` encerra a recorrência **imediatamente**. A documentação
   do Asaas **diverge** sobre as cobranças pendentes e vencidas: a referência do endpoint diz que são removidas
-  junto; o FAQ diz que as já existentes continuam seguindo seu fluxo. Nenhum dos dois comportamentos deve ser
-  presumido. O cancelamento **no fim do ciclo pago** é o da C4b-2/C4b-3: o pedido e a reversão são locais
-  (C4b-2, etapa E7); a efetivação no provedor é o `PUT endDate` (C4b-3, etapa E8) — o `DELETE` imediato
-  não é usado para o cancelamento a pedido.
+  junto; o FAQ diz que as já existentes continuam seguindo seu fluxo. A homologação E6 resolveu a divergência
+  no sandbox (T9a/T6b): o DELETE remove as pendentes/vencidas e preserva a paga. O cancelamento **no fim do
+  ciclo pago** é o da C4b-2/C4b-3: o pedido e a reversão são locais (C4b-2, etapa E7); a efetivação no provedor
+  é o `PUT endDate` (C4b-3, etapa E8) — o `DELETE` imediato só é usado quando o ciclo pago já encerrou ou a
+  assinatura já foi cancelada localmente (M-1 da auditoria E7), nunca para o cancelamento a pedido com ciclo vigente.
 
 `BillingCharge.checkoutUrl` é a página de pagamento hospedada pelo Asaas (`invoiceUrl`): dados de cartão
 não passam pelo servidor do Anota.Ai.
@@ -95,14 +96,17 @@ timeout como inconclusivo, consultar antes de repetir e manter o mesmo `external
 | `PAYMENT_OVERDUE` / `PAYMENT_REFUNDED` / `PAYMENT_DELETED` / `PAYMENT_RESTORED` | `financial/overdue` / `refunded` / `canceled` / `restored` |
 | `PAYMENT_PARTIALLY_REFUNDED`, `PAYMENT_REFUND_IN_PROGRESS`, `PAYMENT_RECEIVED_IN_CASH_UNDONE` | `reconcile` (sem efeito automático) |
 | `PAYMENT_CHARGEBACK_REQUESTED`, `PAYMENT_CHARGEBACK_DISPUTE`, `PAYMENT_AWAITING_CHARGEBACK_REVERSAL` | `dispute` (`requested` / `in_dispute` / `awaiting_reversal`), sem efeito nesta etapa |
+| `SUBSCRIPTION_CREATED` / `SUBSCRIPTION_UPDATED` / `SUBSCRIPTION_INACTIVATED` / `SUBSCRIPTION_DELETED` | `subscription/created` / `updated` / `inactivated` / `deleted` (C4b-3/E8 — só decisão, sem efeito local; o provedor não emite `SUBSCRIPTION_CANCELED`) |
+| `SUBSCRIPTION_SPLIT_*` | `ignored/irrelevant` (sem split no Anota.Ai) |
 | eventos conhecidos sem efeito (criação, visualização, split, risco etc.) | `ignored/irrelevant` |
 | qualquer outro | `ignored/unknown` |
 
 Mapas de status e forma de pagamento só aceitam chaves próprias (`ownValue` / `Object.hasOwn`): valores como `constructor` ou `__proto__` viram `unknown`/`any`/`other`, nunca funções ou objetos.
 
 Eventos relevantes exigem `payment.id`, `customer`, `billingType`, `value` (> 0) e `dueDate`; sem eles, o resultado é
-`{ ok: false, issues }` com só os caminhos dos campos (nunca os valores recebidos). Ordem e duplicidade são resolvidas
-no banco (`duplicate`, `ignored_stale`).
+`{ ok: false, issues }` com só os caminhos dos campos (nunca os valores recebidos). Eventos de assinatura exigem
+`subscription.id`, `customer`, `status`, `value` (> 0) e `nextDueDate` (o payload não traz `endDate` — o fim é lido
+de volta pelo processador). Ordem e duplicidade são resolvidas no banco (`duplicate`, `ignored_stale`).
 
 ## Webhook e fila (C3c)
 
@@ -126,6 +130,12 @@ que trabalha só com os metadados gravados — qualquer evento pendente pode ser
     confirmado pelo `nextDueDate`, e se ele também não der um ciclo de 1 mês o evento fica pendente.
 - `externalReference` só é guardado nos formatos gerados pelo produto (uuid ou `pack:<business_id>:<purchase_id>` (dois uuids gerados pelo servidor));
   qualquer outro valor (texto livre, CPF, telefone, formatos incompletos) vira `null`.
+- Eventos de assinatura (C4b-3/E8): o processador resolve o negócio pela assinatura vigente (ou pelo histórico,
+  C4f), confere o cliente (`rejected_customer_mismatch`) e, para `updated`/`inactivated`, lê a assinatura de
+  volta (`getSubscription` — D3: o payload é foto da entrega, não da operação; 404/`deleted` vira status
+  `deleted`, nunca falha de leitura) antes de decidir em `apply_subscription_event`. Sem vínculo → `fail`
+  (pendente, como no financeiro). Os resultados são `applied` / `ignored_stale` / `reconcile_*` / `rejected_*`
+  (ver §C4b-3); nenhum evento de assinatura escreve estado local.
 - `dateCreated` do Asaas (sem fuso) é convertido explicitamente como hora de `America/Sao_Paulo`
   (`saoPauloLocalToIso`); formato inválido → `null` (o banco usa o horário do processamento).
 - Resultados: `applied` / `duplicate` / `ignored_stale` / `reconcile_*` / `rejected_*` (de `apply_payment_event` ou
@@ -376,11 +386,11 @@ produto até o fim do ciclo pago; o envio não muda no pedido (a C4d já barra e
   removida defensivamente), D10 (restore não reativa a assinatura removida), D11 (restore preserva o
   status — cobrança vencida restaura como `overdue`), D13 (`EXPIRED` no lote não significa cobrança
   pendente removida).
-- **Contrato do provedor (sem chamadores — a efetivação é a E8):** `endDate` em
+- **Contrato do provedor (com chamadores desde a E8):** `endDate` em
   `UpdateSubscriptionInput` + leitura em `BillingSubscription` (o refine zod aceita só `endDate`;
   `null` limpa o fim); `deleteCharge`/`restoreCharge`; `paymentDate` em `BillingCharge`.
-  `cancelSubscription` (`DELETE`) já existia sem chamadores e continua sem — o cancelamento a pedido
-  usa `PUT endDate`, não `DELETE`.
+  `cancelSubscription` (`DELETE`) é usado só no caminho de parada imediata da C4b-3 (ver abaixo) —
+  o cancelamento a pedido com ciclo vigente usa `PUT endDate`, não `DELETE`.
 - Testes: SQL em `supabase/tests/cancellation.sql` (72 checks + 4 `expect_error`: pedido, reversão,
   M-2, regra `cancel_at`, M-1, ramo `restored`, finalização, idempotência, permissões) e
   `supabase/tests/lifecycle.sql` (5ª coluna `cancel_finalized`); unitários de
@@ -389,6 +399,97 @@ produto até o fim do ciclo pago; o envio não muda no pedido (a C4d já barra e
   chamada ao Asaas, duplicate + reversão, `trialing` → `not_active`, `PAYMENT_RESTORED` ponta a ponta,
   A-5 positivo e negativo, A-1 da auditoria E7 (cobrança seguinte removida com posterior já gerada),
   finalização pelo lifecycle).
+
+## Efetivação do cancelamento no provedor (C4b-3)
+
+Implementado na etapa E8 (migração `20261221000000_subscription_effectuate.sql`). O job
+`POST /api/jobs/cancel-effectuate` (`Bearer <CRON_SECRET>`, a cada 5 min —
+`supabase/cron/schedule-cancel-effectuate.sql`, mesmo padrão da C4b-1) chama
+`resumePendingCancelEffectuations` (`lib/billing/effectuate-cancellation.ts`): seleção por estado
+(pedido pendente sem confirmação **ou** pedido revertido com o flag setado), status
+`active`/`past_due`/`canceled` (incluir `canceled` é o **M-1** da auditoria E7), idade mínima de
+5 min em `updated_at`, teto de 10 por execução, orçamento de 40 s. Negócios com `mismatch` recente
+(24 h) são pulados — o ruído de um negócio travado fica limitado a 1 op/dia e a auto-cura diária é
+tentada. O provedor é instanciado uma vez antes do loop: falha de configuração vira 500 na rota,
+sem ops escritas.
+
+- **Reserva (fencing):** `claim_cancel_effectuation` devolve `ok` (direção + `cancel_at` + token de
+  120 s) / `nothing` (nada a efetivar — inclui pedido + flag, que é finalização do lifecycle) /
+  `in_progress` (reserva vigente). A direção `effectuate` é pedido pendente sem confirmação; a
+  `cleanup` é pedido revertido com o flag setado (e recebe o `detail` da última op `effectuate`
+  `done` — as cobranças removidas). `finish_cancel_effectuation` só registra o dono da reserva
+  vigente e **re-checa o estado da direção** (pedido novo ou reversão entre o claim e o finish
+  invalida a conclusão — `lost`, o próximo job reavalia do zero). `done` move o flag (`effectuate`:
+  grava `cancel_provider_confirmed_at`; `cleanup`: limpa); qualquer outro outcome só registra a op.
+- **Direção `effectuate` — caminho PUT** (status `active`/`past_due`, `endDate` alvo =
+  `cancel_at` − 1 dia ≥ hoje SP): GET da assinatura primeiro — 404/`deleted` → `done` (o provedor
+  já não tem a assinatura); status `expired`/`inactive` → `done` (recorrência já parada; o fim é
+  registrado no `detail`); `endDate` existente < `cancel_at` → PUT pulado (o critério é o limite,
+  não o valor exato); senão PUT `updateSubscription(id, {endDate: alvo})`. Depois: listar cobranças
+  e **remover** as não-removidas com `dueDate >= cancel_at` e status `pending`/`overdue` (paga → 400,
+  por isso só pendente/vencida — H6; vencida com `due < cancel_at` fica — é do ciclo vigente e
+  ainda pode ser paga tarde, caminho E5.1). 400 `invalid_action` por cobrança (virou paga entre a
+  lista e o DELETE) é tolerado e registrado como `skipped`. A remoção roda **em todos os caminhos**
+  (inclusive com a assinatura já encerrada — D13: `EXPIRED` no lote não prova que não há pendente).
+  Confirmar por leitura (GET): `endDate < cancel_at` → `done`; `endDate` nulo ou ≥ `cancel_at` →
+  `mismatch`. O DELETE remove as pendentes/vencidas sozinho (E6 T9a/T6b) — sem remoção separada
+  nesse caminho.
+- **Direção `effectuate` — caminho DELETE** (status já `canceled` localmente — caso M-1 — **ou**
+  `endDate` alvo < hoje SP, isto é, ciclo pago já encerrado): `cancelSubscription(id)` (DELETE
+  imediato — corresponde ao estado local já decidido, não é "cancelamento a pedido"); confirmar
+  por GET (404/`deleted`/inactive/expired → `done`; ainda `active` → `mismatch`).
+- **Classificação de erros (difere do plan-change de propósito):** `uncertain` → `uncertain`;
+  `unavailable`/`rate_limited` → `unavailable`; `not_found` → provedor sem a assinatura (`done`);
+  `rejected` 400/`auth`/`conflict` → `mismatch` (**não há outcome terminal `refused` no effectuate**
+  — o PUT é idempotente e a repetição converge: o próximo GET mostra o estado que explica a recusa).
+  Erros inesperados → `unavailable`. Timeout, rede, 5xx ou leitura divergente **nunca** viram sucesso.
+- **Direção `cleanup` (após reversão):** GET — 404/`deleted` → `mismatch` (flag mantido; throttle
+  de 24 h; recuperação manual); senão **primeiro** limpar o `endDate` (PUT `{endDate: null}` — H3
+  provou que limpa e retoma a geração; pular se já nulo), **depois** restaurar as cobranças do
+  `detail` da última op `done` (GET por cobrança: se já não está `deleted`, pular como já
+  restaurada; `restoreCharge` + verificar `deleted=false` na resposta; falha 400 → GET para
+  conferir; se segue `deleted`, registrar como falha e seguir com as demais; se alguma ficar sem
+  restaurar → `mismatch`). Confirmar por GET (`endDate == null`) → `done` + limpar o flag + op com
+  `detail` `{direction: 'cleanup', restored, skipped, end_date_cleared}`. D10/D11: o restore nunca
+  reativa a assinatura e preserva o status da cobrança.
+- **Caso analisado e descartado (não implementado):** novo pedido dentro da janela de cleanup
+  (reversão + novo pedido antes do job de 5 min) não cria lacuna — `cancel_at` novo é igual ao
+  antigo (mesmo `current_period_end`, que só avança com pagamento confirmado de ciclo seguinte,
+  impossível com a cobrança seguinte removida); o novo effectuate PUT o mesmo `endDate` e a
+  listagem já exclui as removidas.
+- **B-2 (auditoria E7) corrigido nesta etapa:** a guarda M-3 (conta excluída) foi estendida ao ramo
+  `restored` de `apply_payment_event` — cobrança vencida restaurada de conta excluída continua
+  restaurada, mas **não** transiciona a assinatura para `past_due`. A redefinição da função na
+  migração da E8 difere da E7 **só** por essa guarda (verificado por diff).
+- **Eventos `SUBSCRIPTION_*`:** o provedor emite `CREATED`/`UPDATED`/`INACTIVATED`/`DELETED`
+  (docs Asaas 2026-08-27); **não existe `SUBSCRIPTION_CANCELED`** — a premissa da C4b-3 original
+  estava errada e foi corrigida pela documentação oficial. Normalização em
+  `lib/billing/asaas-events.ts` (objeto `subscription`: id, customer, status, value, nextDueDate,
+  deleted, externalReference — **sem `endDate` no payload**); metadados em
+  `lib/billing/asaas-webhook.ts` (`metadataSchema` virou união — financeiro + assinatura; eventos
+  de assinatura **são gravados** e processados pela mesma fila, sem mudança na rota do webhook);
+  decisão em `apply_subscription_event` (migração da E8), que **nunca escreve estado local** —
+  os eventos são observações; o fluxo local é a autoridade. `updated`/`inactivated` leem a
+  assinatura de volta (GET — D3) antes de decidir. Regras: `created` da vigente → `applied`
+  (confirma o vínculo); `updated` com a assinatura ativa exige o fim esperado (`cancel_at` − 1
+  com pedido pendente, senão null) — salvo quando a efetivação ou a limpeza ainda está pendente
+  (o job é a autoridade do fim); inativa/expirada/removida no provedor → `applied` se o fim local
+  já era esperado (pedido + flag, ou local já terminal), senão `reconcile_provider_inactive` /
+  `reconcile_provider_deleted` (o provedor encerrou por conta própria — atenção humana; o job
+  confirma o fim pela leitura e a finalização segue o flag, **nunca o evento**); `inactivated` com
+  a assinatura ativa de novo → `ignored_stale`; `deleted` da vigente ativa → 
+  `reconcile_provider_deleted`; da anterior (histórico) → `applied` (a remoção da anterior é
+  esperada), demais eventos da anterior → `reconcile_historical_subscription`. Sem vínculo →
+  `fail` (pendente); cliente divergente → `rejected_customer_mismatch`. O valor não é conferido
+  (mudança de valor externa é esperada durante troca de plano pendente — o plano local só muda na
+  confirmação do pagamento). Eventos de Split (`SUBSCRIPTION_SPLIT_*`) → `ignored/irrelevant`.
+- Testes: SQL em `supabase/tests/effectuate.sql` (claim, finish, matriz de `apply_subscription_event`,
+  B-2) + seção em `scripts/test-db.sh`; unitários de `effectuate-cancellation.ts` (caminhos
+  PUT/DELETE/provedor-removido/cleanup/mismatch/uncertain, aritmética de `cancel_at` − 1 atravessando
+  mês), `asaas-events.test.ts` (+ `SUBSCRIPTION_*`) e `asaas-webhook.test.ts` (+ metadados de
+  assinatura); integração `billing-cancel-effectuate.integration.test.ts` (effectuate PUT, PUT
+  pulado, caminho DELETE (M-1), provedor já sem assinatura, cleanup, cleanup com provedor removido,
+  webhooks `SUBSCRIPTION_*`).
 
 ## Ciclo de vida e pacotes pós-fim (C4d)
 
@@ -488,8 +589,7 @@ Implementado na etapa E1 (migração `20261214000000_subscription_lifecycle.sql`
   "cancelamento da cobrança". Testes SQL: `supabase/tests/reactivation.sql`, seção M-3
   (pacote sem concessão; assinatura `past_due` sem reativação; estorno ainda aplicado com
   revogação; histórico inalterado).
-- **Continua fora da C4d:** efetivação do cancelamento no provedor (C4b-3, etapa E8 — o pedido local é a
-  C4b-2, implementada na etapa E7, ver abaixo); avisos de trial dos dias 5/7 (job `/api/jobs/trial`,
+- **Continua fora da C4d:** avisos de trial dos dias 5/7 (job `/api/jobs/trial`,
   ainda planejado).
 
 ## Compra de pacotes (C4e)
@@ -592,8 +692,8 @@ Implementado na etapa E5 (migração `20261218000000_late_events.sql` + roteamen
   não automática.
 - **Sem regressão na vigente:** o caminho da assinatura vigente é o mesmo de antes (a migração só
   desvia quando a assinatura do evento difere da vigente **e** consta do histórico do negócio);
-  eventos que não são de pagamento (`SUBSCRIPTION_*` etc.) seguem o tratamento atual (ignorados na
-  normalização, nem entram na fila) — os `SUBSCRIPTION_*` da vigente são território da C4b-3.
+  eventos de assinatura (`SUBSCRIPTION_*`) seguem o tratamento da C4b-3 (etapa E8, ver acima) —
+  a vigente é resolvida pelo mesmo helper de resolução por assinatura do caminho financeiro.
 - Testes: SQL em `supabase/tests/late_events.sql` (estorno tardio com revogação da cota, vencimento
   sem `past_due` na vigente, confirmação tardia sem concessão, pagamento desconhecido em conciliação,
   `rejected_mismatch`, histórico de outro negócio recusado e regressão do caminho vigente);

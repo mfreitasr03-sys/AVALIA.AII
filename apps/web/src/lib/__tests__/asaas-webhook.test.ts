@@ -143,3 +143,67 @@ describe("safeExternalReference: só formatos gerados pelo produto", () => {
   });
 });
 
+
+describe("toEventMetadata: eventos de assinatura (C4b-3/E8)", () => {
+  function subEvent(type: string, subscription: Record<string, unknown> = {}) {
+    const r = normalizeAsaasEvent({
+      id: "evt_sub_1",
+      event: type,
+      dateCreated: "2027-01-31 10:15:00",
+      subscription: {
+        id: "sub_1",
+        customer: "cus_1",
+        status: "ACTIVE",
+        value: 29.9,
+        nextDueDate: "2027-02-28",
+        deleted: false,
+        externalReference: null,
+        ...subscription,
+      },
+    });
+    if (!r.ok) throw new Error(r.issues.join(","));
+    return r.event;
+  }
+
+  it("SUBSCRIPTION_UPDATED: metadados gravados, com ida e volta pelo schema", () => {
+    const meta = toEventMetadata(subEvent("SUBSCRIPTION_UPDATED"));
+    expect(meta).toEqual({
+      kind: "subscription",
+      action: "updated",
+      reason: null,
+      subscription_id: "sub_1",
+      customer_id: "cus_1",
+      provider_status: "active",
+      amount_cents: 2990,
+      next_due_date: "2027-02-28",
+      external_reference: null,
+      occurred_at: "2027-01-31 10:15:00",
+    });
+    expect(parseEventMetadata(meta)).toEqual(meta);
+  });
+
+  it("provider_status: ACTIVE/INACTIVE/EXPIRED → minúsculo; deleted=true → 'deleted'; desconhecido → null", () => {
+    expect(toEventMetadata(subEvent("SUBSCRIPTION_UPDATED", { status: "INACTIVE" }))).toMatchObject({
+      provider_status: "inactive",
+    });
+    expect(toEventMetadata(subEvent("SUBSCRIPTION_UPDATED", { status: "EXPIRED" }))).toMatchObject({
+      provider_status: "expired",
+    });
+    expect(toEventMetadata(subEvent("SUBSCRIPTION_DELETED", { deleted: true }))).toMatchObject({
+      provider_status: "deleted",
+    });
+    expect(toEventMetadata(subEvent("SUBSCRIPTION_UPDATED", { status: "SUSPENDED" }))).toMatchObject({
+      provider_status: null,
+    });
+  });
+
+  it("eventos de assinatura ignorados (Split) não geram metadados", () => {
+    expect(toEventMetadata(subEvent("SUBSCRIPTION_SPLIT_CREATED"))).toBeNull();
+  });
+
+  it("metadado financeiro antigo continua válido no schema de união", () => {
+    const meta = toEventMetadata(event("PAYMENT_RECEIVED"));
+    expect(parseEventMetadata(meta)).toEqual(meta);
+    expect(parseEventMetadata({ kind: "subscription", action: "updated" })).toBeNull();
+  });
+});
