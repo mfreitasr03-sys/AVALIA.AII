@@ -41,6 +41,12 @@ function buildWhere(params: URLSearchParams, values: unknown[]): string {
       values.push(v);
       return `$${values.length}`;
     };
+    // Negação do PostgREST (ex.: .not("col", "is", null) → col=not.is.null), usada por
+    // resume-pack-purchases.ts e resumePendingCancelEffectuations (C4b-3/E8).
+    if (op === "not" && value === "is.null") {
+      clauses.push(`${col} is not null`);
+      return;
+    }
     switch (op) {
       case "eq":
         clauses.push(`${col}::text = ${push(value)}`);

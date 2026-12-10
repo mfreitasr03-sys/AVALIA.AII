@@ -23,6 +23,14 @@ import type { PaymentMethod } from "./types";
  * conciliação e o pagamento posterior caía em ignored_stale sem franquia.
  */
 export type FinancialAction = "confirmed" | "overdue" | "refunded" | "canceled" | "restored";
+/**
+ * Ações de assinatura (vão para apply_subscription_event, C4b-3/E8 — só decisão, nunca efeito
+ * local). O provedor emite CREATED/UPDATED/INACTIVATED/DELETED (docs Asaas 2026-08-27); NÃO
+ * existe SUBSCRIPTION_CANCELED — a premissa da C4b-3 original estava errada e foi corrigida
+ * pela documentação oficial. O status do payload não é usado na decisão: UPDATED/INACTIVATED
+ * leem a assinatura de volta (GET — D3: o payload é foto da entrega, não da operação).
+ */
+export type SubscriptionAction = "created" | "updated" | "inactivated" | "deleted";
 export type ReconcileReason = "partial_refund" | "refund_in_progress" | "received_in_cash_undone" | "unsupported_method";
 export type DisputeStage = "requested" | "in_dispute" | "awaiting_reversal";
 
@@ -41,11 +49,27 @@ export type ChargeFacts = {
   externalReference: string | null;
 };
 
+/** Fatos da assinatura necessários ao processamento de SUBSCRIPTION_* (sem dados pessoais). */
+export type SubscriptionFacts = {
+  subscriptionId: string;
+  customerId: string;
+  /** Status cru do payload (ex.: "ACTIVE"); a decisão usa o estado lido de volta (GET). */
+  status: string;
+  amountCents: number;
+  /** Próximo vencimento (YYYY-MM-DD). */
+  nextDueDate: string | null;
+  /** Assinatura removida no provedor (true em SUBSCRIPTION_DELETED). */
+  deleted: boolean;
+  externalReference: string | null;
+};
+
 type Base = { eventId: string; eventType: string; occurredAt: string | null };
 
 export type NormalizedAsaasEvent =
   /** Muda o estado financeiro via apply_payment_event. */
   | (Base & { kind: "financial"; action: FinancialAction; charge: ChargeFacts })
+  /** Observação sobre a assinatura vigente via apply_subscription_event (só decisão, sem efeito local). */
+  | (Base & { kind: "subscription"; action: SubscriptionAction; subscription: SubscriptionFacts })
   /** Exige conferência humana; não aplica efeito automático (C3c registra como reconcile_*). */
   | (Base & { kind: "reconcile"; reason: ReconcileReason; charge: ChargeFacts })
   /** Chargeback: identificado, sem efeito financeiro nesta etapa. */
@@ -105,6 +129,21 @@ const STATE_EVENTS = new Set([
   "PAYMENT_RESTORED",
 ]);
 
+/** Eventos de assinatura do Asaas (C4b-3/E8): SUBSCRIPTION_CANCELED não existe no provedor. */
+const SUBSCRIPTION_EVENTS: Record<string, SubscriptionAction> = {
+  SUBSCRIPTION_CREATED: "created",
+  SUBSCRIPTION_UPDATED: "updated",
+  SUBSCRIPTION_INACTIVATED: "inactivated",
+  SUBSCRIPTION_DELETED: "deleted",
+};
+
+/** Eventos de Split de assinatura: conhecidos, sem efeito no Anota.Ai (sem split). */
+const SUBSCRIPTION_SPLIT_EVENTS = new Set([
+  "SUBSCRIPTION_SPLIT_CREATED",
+  "SUBSCRIPTION_SPLIT_UPDATED",
+  "SUBSCRIPTION_SPLIT_REMOVED",
+]);
+
 const METHOD: Record<string, PaymentMethod> = { CREDIT_CARD: "card", PIX: "pix", BOLETO: "boleto", UNDEFINED: "any" };
 
 // ---------------------------------------------------------------------------
@@ -128,6 +167,17 @@ const payment = z.object({
   externalReference: z.string().max(255).nullish(),
 });
 const withPayment = envelope.extend({ payment });
+// Payload de assinatura (docs Asaas 2026-08-27): sem endDate — o fim é lido de volta (GET).
+const subscription = z.object({
+  id: z.string().trim().min(1).max(100),
+  customer: z.string().trim().min(1).max(100),
+  status: z.string().trim().min(1).max(40),
+  value: z.number().positive(),
+  nextDueDate: isoDate.nullish(),
+  deleted: z.boolean().nullish(),
+  externalReference: z.string().max(255).nullish(),
+});
+const withSubscription = envelope.extend({ subscription });
 
 function issuesOf(error: z.ZodError): string[] {
   // Só os caminhos dos campos: as mensagens poderiam repetir valores recebidos.
@@ -147,6 +197,18 @@ function chargeFacts(p: z.infer<typeof payment>): ChargeFacts {
   };
 }
 
+function subscriptionFacts(s: z.infer<typeof subscription>): SubscriptionFacts {
+  return {
+    subscriptionId: s.id,
+    customerId: s.customer,
+    status: s.status,
+    amountCents: reaisToCents(s.value),
+    nextDueDate: s.nextDueDate ?? null,
+    deleted: s.deleted ?? false,
+    externalReference: s.externalReference || null,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Normalização
 // ---------------------------------------------------------------------------
@@ -157,6 +219,19 @@ export function normalizeAsaasEvent(body: unknown): NormalizeResult {
   if (!head.success) return { ok: false, issues: issuesOf(head.error) };
   const base: Base = { eventId: head.data.id, eventType: head.data.event, occurredAt: head.data.dateCreated ?? null };
   const type = head.data.event;
+
+  // Eventos de assinatura (C4b-3/E8): o objeto é "subscription", não "payment".
+  if (type.startsWith("SUBSCRIPTION_")) {
+    if (Object.hasOwn(SUBSCRIPTION_EVENTS, type)) {
+      const full = withSubscription.safeParse(body);
+      if (!full.success) return { ok: false, issues: issuesOf(full.error) };
+      return {
+        ok: true,
+        event: { ...base, kind: "subscription", action: SUBSCRIPTION_EVENTS[type]!, subscription: subscriptionFacts(full.data.subscription) },
+      };
+    }
+    return { ok: true, event: { ...base, kind: "ignored", reason: SUBSCRIPTION_SPLIT_EVENTS.has(type) ? "irrelevant" : "unknown" } };
+  }
 
   const relevant = STATE_EVENTS.has(type) || Object.hasOwn(RECONCILE_EVENTS, type) || Object.hasOwn(DISPUTE_EVENTS, type);
   if (!relevant) {

@@ -137,6 +137,9 @@ export type Database = {
           cancel_at: string | null;
           /** Quando a C4b-3 confirmou a efetivação no provedor (PUT de endDate lido de volta). */
           cancel_provider_confirmed_at: Timestamp | null;
+          /** Reserva da efetivação (C4b-3): até quando a trava vale e o token do dono. */
+          cancel_effectuate_locked_until: Timestamp | null;
+          cancel_effectuate_token: string | null;
           updated_at: Timestamp;
         };
         Insert: never;
@@ -198,6 +201,8 @@ export type Database = {
           cancel_at: string | null;
           outcome: "ok" | "refused" | "done" | "uncertain" | "unavailable" | "mismatch";
           error: string | null;
+          /** Detalhe da efetivação (C4b-3): endDate aplicado, cobranças removidas/restauradas. */
+          detail: Record<string, unknown> | null;
           created_at: Timestamp;
         };
         Insert: never; // só pelas funções de cancelamento (C4b-2/C4b-3) e pelo lifecycle
@@ -699,6 +704,42 @@ export type Database = {
           p_occurred_at?: Timestamp | null;
         };
         /** applied | duplicate | ignored_stale | rejected_<motivo> | reconcile_<motivo> (ver docs/data-model.md) */
+        Returns: string;
+      };
+      claim_cancel_effectuation: {
+        Args: { p_business_id: string; p_lease_seconds?: number };
+        Returns: {
+          status: "ok" | "nothing" | "in_progress";
+          direction: "effectuate" | "cleanup" | null;
+          provider_subscription_id: string | null;
+          cancel_at: string | null;
+          subscription_status: string | null;
+          token: string | null;
+          detail: Record<string, unknown> | null;
+        }[];
+      };
+      finish_cancel_effectuation: {
+        Args: {
+          p_business_id: string;
+          p_token: string;
+          p_direction: "effectuate" | "cleanup";
+          p_outcome: "done" | "uncertain" | "unavailable" | "mismatch";
+          p_error?: string | null;
+          p_detail?: Record<string, unknown> | null;
+        };
+        Returns: "recorded" | "lost";
+      };
+      apply_subscription_event: {
+        Args: {
+          p_provider: string;
+          p_event: "created" | "updated" | "inactivated" | "deleted";
+          p_provider_subscription_id: string;
+          p_business_id: string;
+          p_provider_status?: "active" | "inactive" | "expired" | "deleted" | null;
+          p_provider_end_date?: string | null;
+          p_occurred_at?: Timestamp | null;
+        };
+        /** applied | ignored_stale | rejected_<motivo> | reconcile_<motivo> (ver docs/data-model.md) */
         Returns: string;
       };
       get_whatsapp_credentials: { Args: { p_business_id: string }; Returns: { instance_id: string; token: string }[] };

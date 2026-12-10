@@ -21,7 +21,7 @@ export function safeExternalReference(reference: string | null): string | null {
   return reference && (UUID_REFERENCE.test(reference) || PACK_REFERENCE.test(reference)) ? reference : null;
 }
 
-const metadataSchema = z.object({
+const financialMetadataSchema = z.object({
   kind: z.enum(["financial", "reconcile", "dispute"]),
   action: z.enum(["confirmed", "overdue", "refunded", "canceled", "restored"]).nullable(),
   reason: z.string().regex(/^[a-z0-9_]+$/).nullable(),
@@ -35,15 +35,65 @@ const metadataSchema = z.object({
   external_reference: z.string().nullable(),
   occurred_at: z.string().nullable(),
 });
-export type AsaasEventMetadata = z.infer<typeof metadataSchema>;
 
 /**
- * Metadados financeiros a persistir. null = evento sem efeito que não é registrado
- * (ignored: irrelevante/desconhecido; recorded: PAYMENT_CONFIRMED de Pix/boleto).
+ * Metadados de assinatura (C4b-3/E8): provider_status é o status do payload normalizado
+ * (ACTIVE→active, INACTIVE→inactive, EXPIRED→expired; 'deleted' quando deleted=true; null
+ * quando desconhecido) — a decisão usa o estado lido de volta (GET), não este campo.
+ */
+const subscriptionMetadataSchema = z.object({
+  kind: z.literal("subscription"),
+  action: z.enum(["created", "updated", "inactivated", "deleted"]),
+  reason: z.null(),
+  subscription_id: z.string().min(1),
+  customer_id: z.string().min(1),
+  provider_status: z.enum(["active", "inactive", "expired", "deleted"]).nullable(),
+  amount_cents: z.number().int().positive(),
+  next_due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  external_reference: z.string().nullable(),
+  occurred_at: z.string().nullable(),
+});
+
+const metadataSchema = z.union([financialMetadataSchema, subscriptionMetadataSchema]);
+export type AsaasEventMetadata = z.infer<typeof metadataSchema>;
+/** Metadados de cobrança (financial/reconcile/dispute) — sem os de assinatura. */
+export type FinancialEventMetadata = Extract<AsaasEventMetadata, { kind: "financial" | "reconcile" | "dispute" }>;
+
+/** Status do payload de assinatura normalizado para o metadado (null = desconhecido). */
+export function subscriptionProviderStatus(
+  status: string,
+  deleted: boolean,
+): "active" | "inactive" | "expired" | "deleted" | null {
+  if (deleted) return "deleted";
+  if (status === "ACTIVE") return "active";
+  if (status === "INACTIVE") return "inactive";
+  if (status === "EXPIRED") return "expired";
+  return null;
+}
+
+/**
+ * Metadados a persistir. null = evento sem efeito que não é registrado (ignored: irrelevante/
+ * desconhecido; recorded: PAYMENT_CONFIRMED de Pix/boleto). Eventos de assinatura SÃO gravados
+ * (E8) — a rota já processa qualquer evento gravado via processBillingEvent, sem mudança nela.
  * Nunca inclui nome, e-mail, CPF/CNPJ, cartão, Pix nem o corpo bruto.
  */
 export function toEventMetadata(event: NormalizedAsaasEvent): AsaasEventMetadata | null {
   if (event.kind === "ignored" || event.kind === "recorded") return null;
+  if (event.kind === "subscription") {
+    const s = event.subscription;
+    return {
+      kind: "subscription",
+      action: event.action,
+      reason: null,
+      subscription_id: s.subscriptionId,
+      customer_id: s.customerId,
+      provider_status: subscriptionProviderStatus(s.status, s.deleted),
+      amount_cents: s.amountCents,
+      next_due_date: s.nextDueDate,
+      external_reference: safeExternalReference(s.externalReference),
+      occurred_at: event.occurredAt && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(event.occurredAt) ? event.occurredAt : null,
+    };
+  }
   const c = event.charge;
   return {
     kind: event.kind,

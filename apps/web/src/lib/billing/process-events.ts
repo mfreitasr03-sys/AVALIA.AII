@@ -5,6 +5,9 @@ import "server-only";
 //
 // Para cada evento reservado (claim_billing_events, com lock_token):
 //   reconcile / dispute      → finish com reconcile_<motivo>  (sem efeito em créditos)
+//   subscription (E8)        → resolve negócio, lê o estado vivo no provedor (updated/
+//                              inactivated) → apply_subscription_event → finish(resultado);
+//                              só decisão, nunca efeito local
 //   financial                → resolve negócio, tipo, plano e ciclo → apply_payment_event → finish(resultado)
 //   assinatura anterior (C4f) → o negócio vem do histórico (billing_subscriptions); o banco aplica só os
 //                              efeitos permitidos sobre o pagamento daquela assinatura (a vigente não é
@@ -24,6 +27,7 @@ import {
   planForSubscriptionAmount,
   saoPauloLocalToIso,
   type AsaasEventMetadata,
+  type FinancialEventMetadata,
 } from "./asaas-webhook";
 
 type EventRow = Database["public"]["Tables"]["webhook_events"]["Row"];
@@ -113,6 +117,11 @@ async function decide(admin: AdminClient, provider: () => BillingProvider, event
   if (meta.kind === "reconcile" || meta.kind === "dispute") {
     return { finish: `reconcile_${meta.reason ?? "unspecified"}` };
   }
+  // Assinatura (C4b-3/E8): observação sobre a vigente — apply_subscription_event só decide,
+  // nunca escreve estado local. Divergência vira reconcile_* (view de atenção).
+  if (meta.kind === "subscription") {
+    return processSubscriptionEvent(admin, provider, meta);
+  }
   if (!meta.action) return { finish: "rejected_invalid_metadata" };
 
   const target = await resolveTarget(admin, meta);
@@ -168,33 +177,98 @@ type Target =
   | { rejected: string }
   | { unlinked: string };
 
+/**
+ * Negócio dono de uma assinatura do provedor: a vigente (subscriptions) ou, se não for ela,
+ * a anterior (billing_subscriptions, C4f — único por provedor + id da assinatura). null = sem
+ * vínculo. Compartilhado pelo caminho financeiro (resolveTarget) e pelo de assinatura (E8).
+ */
+async function resolveBusinessBySubscription(
+  admin: AdminClient,
+  providerSubscriptionId: string,
+): Promise<{ businessId: string; historical: boolean; providerCustomerId: string | null } | null> {
+  const { data, error } = await admin
+    .from("subscriptions")
+    .select("business_id, provider_customer_id")
+    .eq("provider_subscription_id", providerSubscriptionId)
+    .maybeSingle();
+  if (error) throw new RetryLater(`subscriptions: ${error.code ?? "erro"}`);
+  if (data) {
+    return { businessId: data.business_id, historical: false, providerCustomerId: data.provider_customer_id };
+  }
+  // C4f: assinatura substituída/encerrada — o histórico identifica o negócio dono dela.
+  const { data: history, error: historyError } = await admin
+    .from("billing_subscriptions")
+    .select("business_id, provider_customer_id")
+    .eq("provider", BILLING_PROVIDER)
+    .eq("provider_subscription_id", providerSubscriptionId)
+    .maybeSingle();
+  if (historyError) throw new RetryLater(`billing_subscriptions: ${historyError.code ?? "erro"}`);
+  if (!history) return null;
+  return { businessId: history.business_id, historical: true, providerCustomerId: history.provider_customer_id };
+}
+
+/**
+ * Evento SUBSCRIPTION_* (C4b-3/E8): resolve o negócio, lê o estado vivo no provedor para
+ * updated/inactivated (D3: o payload é foto da entrega, não da operação) e decide em
+ * apply_subscription_event — que nunca escreve estado local. Sem vínculo → fail (pendente):
+ * o vínculo pode ser gravado logo depois; esgotadas as tentativas, o evento fica como
+ * "exhausted" na view. Cliente divergente → rejected_customer_mismatch (terminal).
+ * Assinatura sumida no provedor (404/deleted) vira status 'deleted' — nunca falha de leitura.
+ */
+async function processSubscriptionEvent(
+  admin: AdminClient,
+  provider: () => BillingProvider,
+  meta: Extract<AsaasEventMetadata, { kind: "subscription" }>,
+): Promise<Outcome> {
+  const resolved = await resolveBusinessBySubscription(admin, meta.subscription_id);
+  if (!resolved) return { fail: "assinatura sem vínculo com negócio (provider_subscription_id)" };
+  if (resolved.providerCustomerId && resolved.providerCustomerId !== meta.customer_id) {
+    return { finish: "rejected_customer_mismatch" };
+  }
+  let providerStatus: "active" | "inactive" | "expired" | "deleted" | null = null;
+  let providerEndDate: string | null = null;
+  if (meta.action === "updated" || meta.action === "inactivated") {
+    let live;
+    try {
+      live = await provider().getSubscription(meta.subscription_id);
+    } catch (error) {
+      if (error instanceof BillingError && error.kind === "not_found") {
+        providerStatus = "deleted";
+      } else {
+        return { fail: `getSubscription: ${technicalMessage(error)}` };
+      }
+    }
+    if (live) {
+      // O cliente normaliza o status para minúsculo (BillingSubscriptionStatus).
+      providerStatus = live.deleted ? "deleted" : live.status;
+      providerEndDate = live.endDate;
+    }
+    if (providerStatus === null) return { finish: "rejected_unknown_provider_status" };
+  }
+  const { data: result, error } = await admin.rpc("apply_subscription_event", {
+    p_provider: BILLING_PROVIDER,
+    p_event: meta.action,
+    p_provider_subscription_id: meta.subscription_id,
+    p_business_id: resolved.businessId,
+    p_provider_status: providerStatus,
+    p_provider_end_date: providerEndDate,
+    // Hora local do Asaas sem fuso: conversão explícita para America/Sao_Paulo (inválida → null = agora).
+    p_occurred_at: saoPauloLocalToIso(meta.occurred_at),
+  });
+  if (error) throw new RetryLater(`apply_subscription_event falhou (${error.code ?? "sem código"})`);
+  if (typeof result !== "string") throw new RetryLater("apply_subscription_event sem resultado");
+  return { finish: result };
+}
+
 /** Negócio, tipo e plano. Sem vínculo seguro → rejected_* (vai para conciliação, sem crédito). */
-async function resolveTarget(admin: AdminClient, meta: AsaasEventMetadata): Promise<Target> {
+async function resolveTarget(admin: AdminClient, meta: FinancialEventMetadata): Promise<Target> {
   if (meta.subscription_id) {
     const plan = planForSubscriptionAmount(meta.amount_cents);
     if (!plan) return { rejected: "rejected_unknown_amount" };
-    const { data, error } = await admin
-      .from("subscriptions")
-      .select("business_id, provider_customer_id")
-      .eq("provider_subscription_id", meta.subscription_id)
-      .maybeSingle();
-    if (error) throw new RetryLater(`subscriptions: ${error.code ?? "erro"}`);
-    if (data) {
-      if (data.provider_customer_id && data.provider_customer_id !== meta.customer_id) return { rejected: "rejected_customer_mismatch" };
-      return { kind: "subscription", businessId: data.business_id, plan, historical: false };
-    }
-    // C4f: assinatura substituída/encerrada — o histórico (billing_subscriptions, único por
-    // provedor + id da assinatura) identifica o negócio dono dela.
-    const { data: history, error: historyError } = await admin
-      .from("billing_subscriptions")
-      .select("business_id, provider_customer_id")
-      .eq("provider", BILLING_PROVIDER)
-      .eq("provider_subscription_id", meta.subscription_id)
-      .maybeSingle();
-    if (historyError) throw new RetryLater(`billing_subscriptions: ${historyError.code ?? "erro"}`);
-    if (!history) return { unlinked: "assinatura sem vínculo com negócio (provider_subscription_id)" };
-    if (history.provider_customer_id && history.provider_customer_id !== meta.customer_id) return { rejected: "rejected_customer_mismatch" };
-    return { kind: "subscription", businessId: history.business_id, plan, historical: true };
+    const resolved = await resolveBusinessBySubscription(admin, meta.subscription_id);
+    if (!resolved) return { unlinked: "assinatura sem vínculo com negócio (provider_subscription_id)" };
+    if (resolved.providerCustomerId && resolved.providerCustomerId !== meta.customer_id) return { rejected: "rejected_customer_mismatch" };
+    return { kind: "subscription", businessId: resolved.businessId, plan, historical: resolved.historical };
   }
 
   const pack = packForAmount(meta.amount_cents);
@@ -226,7 +300,7 @@ function monthIndex(date: string): number {
 /** Ciclo gravado em payments, se o pagamento já existe; null se ele ainda não foi registrado. */
 async function recordedCycle(
   admin: AdminClient,
-  meta: AsaasEventMetadata,
+  meta: FinancialEventMetadata,
 ): Promise<{ due: string; next: string } | null | { fail: string }> {
   const { data: existing, error } = await admin
     .from("payments")
@@ -252,7 +326,7 @@ async function recordedCycle(
 async function resolveCycle(
   admin: AdminClient,
   provider: () => BillingProvider,
-  meta: AsaasEventMetadata,
+  meta: FinancialEventMetadata,
 ): Promise<{ due: string; next: string } | { fail: string }> {
   const recorded = await recordedCycle(admin, meta);
   if (recorded) return recorded;
