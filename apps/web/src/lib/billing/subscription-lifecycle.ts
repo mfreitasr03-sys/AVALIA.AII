@@ -11,6 +11,8 @@ export type LifecycleSummary = {
   graceCanceled: number;
   billingRowsEnded: number;
   stalePaused: number;
+  /** Cancelamentos a pedido finalizados nesta varredura (C4b-2, E7). */
+  cancelFinalized: number;
 };
 
 export async function runSubscriptionLifecycle(admin: AdminClient): Promise<LifecycleSummary> {
@@ -22,5 +24,6 @@ export async function runSubscriptionLifecycle(admin: AdminClient): Promise<Life
     graceCanceled: row?.grace_canceled ?? 0,
     billingRowsEnded: row?.billing_rows_ended ?? 0,
     stalePaused: row?.stale_paused ?? 0,
+    cancelFinalized: row?.cancel_finalized ?? 0,
   };
 }

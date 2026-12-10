@@ -133,6 +133,10 @@ export type Database = {
           canceled_at: Timestamp | null;
           /** Pedido de cancelamento (gravado pela C4b-2); bloqueia a troca de plano. */
           cancel_requested_at: Timestamp | null;
+          /** Primeiro dia não coberto pelo ciclo pago (data civil YYYY-MM-DD, C4b-2). */
+          cancel_at: string | null;
+          /** Quando a C4b-3 confirmou a efetivação no provedor (PUT de endDate lido de volta). */
+          cancel_provider_confirmed_at: Timestamp | null;
           updated_at: Timestamp;
         };
         Insert: never;
@@ -153,7 +157,7 @@ export type Database = {
           to_price_cents: number;
           requested_by: string | null;
           confirmed_at: Timestamp | null;
-          status: "requested" | "synced" | "applied" | "reverting" | "reverted";
+          status: "requested" | "synced" | "applied" | "reverting" | "reverted" | "abandoned";
           sync_state: "pending" | "done" | "failed";
           sync_token: string | null;
           sync_locked_until: Timestamp | null;
@@ -182,6 +186,21 @@ export type Database = {
           created_at: Timestamp;
         };
         Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      subscription_cancellation_ops: {
+        Row: {
+          id: number;
+          business_id: string;
+          provider_subscription_id: string | null;
+          kind: "request" | "revert" | "effectuate" | "finalize";
+          cancel_at: string | null;
+          outcome: "ok" | "refused" | "done" | "uncertain" | "unavailable" | "mismatch";
+          error: string | null;
+          created_at: Timestamp;
+        };
+        Insert: never; // só pelas funções de cancelamento (C4b-2/C4b-3) e pelo lifecycle
         Update: never;
         Relationships: [];
       };
@@ -516,7 +535,13 @@ export type Database = {
       available_pack_credits: { Args: { p_business_id: string }; Returns: number };
       run_subscription_lifecycle: {
         Args: Record<string, never>;
-        Returns: { trial_expired: number; grace_canceled: number; billing_rows_ended: number; stale_paused: number }[];
+        Returns: {
+          trial_expired: number;
+          grace_canceled: number;
+          billing_rows_ended: number;
+          stale_paused: number;
+          cancel_finalized: number;
+        }[];
       };
       reserve_credit: {
         Args: { p_message_id: string };
@@ -556,6 +581,17 @@ export type Database = {
       mark_checkout_creation: {
         Args: { p_row_id: string; p_token: string; p_step: "customer" | "subscription" };
         Returns: "marked" | "already_marked" | "already_linked" | "lost" | "not_open";
+      };
+      request_subscription_cancellation: {
+        Args: { p_business_id: string };
+        Returns: {
+          status: "ok" | "duplicate" | "not_active" | "cancel_requested" | "not_linked" | "unknown_business";
+          cancel_at: string | null;
+        }[];
+      };
+      revert_subscription_cancellation: {
+        Args: { p_business_id: string };
+        Returns: "ok" | "not_requested" | "already_canceled" | "unknown_business";
       };
       request_plan_change: {
         Args: { p_business_id: string; p_plan: Plan; p_confirm_upgrade?: boolean; p_requested_by?: string | null };
@@ -648,7 +684,7 @@ export type Database = {
       apply_payment_event: {
         Args: {
           p_provider: string;
-          p_event: "confirmed" | "overdue" | "refunded" | "canceled";
+          p_event: "confirmed" | "overdue" | "refunded" | "canceled" | "restored";
           p_provider_payment_id: string;
           p_business_id: string;
           p_kind: PaymentKind;

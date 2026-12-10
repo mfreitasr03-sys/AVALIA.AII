@@ -37,7 +37,14 @@ function spDate(offsetDays: number, months = 0): string {
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
   const d = new Date(`${today}T12:00:00Z`);
   d.setUTCDate(d.getUTCDate() + offsetDays);
-  if (months) d.setUTCMonth(d.getUTCMonth() + months);
+  if (months) {
+    // setUTCMonth estoura o dia para o mês seguinte (30/11 + 3 meses → 02/03, não 28/02);
+    // travar no último dia do mês-alvo para o ciclo continuar mensal exato (E7: 10/12/2026).
+    const day = d.getUTCDate();
+    d.setUTCDate(1);
+    d.setUTCMonth(d.getUTCMonth() + months);
+    d.setUTCDate(Math.min(day, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate()));
+  }
   return d.toISOString().slice(0, 10);
 }
 // Ciclos: assinatura anterior em [-70d, -40d) e [-40d, -10d); vigente em [-10d, +1 mês)

@@ -109,13 +109,15 @@ select pg_temp.check('T2 (trialing): sem pacote, saldo de pacote é 0 (trial nã
 select pg_temp.check('P2 (past_due na tolerância): sem pacote, saldo de pacote é 0', available_pack_credits(pg_temp.biz('P2')) = 0);
 
 -- ---------------------------------------------------------------- varredura (run_subscription_lifecycle)
-create temp table run1 (trial_expired int, grace_canceled int, billing_rows_ended int, stale_paused int);
+create temp table run1 (trial_expired int, grace_canceled int, billing_rows_ended int, stale_paused int, cancel_finalized int);
 grant all on run1 to service_role;
 insert into run1 select * from run_subscription_lifecycle();
 select pg_temp.check('varredura: 1 trial expirado (T1)', (select trial_expired from run1) = 1);
 select pg_temp.check('varredura: 2 cancelados por tolerância (P1 e P3)', (select grace_canceled from run1) = 2);
 select pg_temp.check('varredura: 1 linha do histórico encerrada (P1)', (select billing_rows_ended from run1) = 1);
 select pg_temp.check('varredura: 1 paused_billing antiga descartada', (select stale_paused from run1) = 1);
+select pg_temp.check('varredura: 0 cancelamentos a pedido finalizados (nenhum pedido nas fixtures Life)',
+  (select cancel_finalized from run1) = 0);
 
 select pg_temp.check('T1: trialing com trial vencido → expired', (pg_temp.sub('T1')).status = 'expired');
 select pg_temp.check('T2: trialing vigente não muda', (pg_temp.sub('T2')).status = 'trialing');
@@ -137,7 +139,7 @@ select pg_temp.check('P1: nova linha pending aberta para o novo checkout',
 
 -- Idempotência: segunda varredura não transiciona nada de novo.
 select pg_temp.check('segunda varredura é idempotente (tudo 0)',
-  (select trial_expired + grace_canceled + billing_rows_ended + stale_paused from run_subscription_lifecycle()) = 0);
+  (select trial_expired + grace_canceled + billing_rows_ended + stale_paused + cancel_finalized from run_subscription_lifecycle()) = 0);
 reset role;
 
 -- ---------------------------------------------------------------- correção pós-auditoria (A1/M1/M2/M3): reassinatura pós-trial, saneamento, reserve_credit por origem, pacote vencido
@@ -203,11 +205,12 @@ select pg_temp.check('X1 (expired, pacote vencido): available_credits = 0', avai
 select pg_temp.check('C1 (canceled): saldo de pacote válido = 3', available_pack_credits(pg_temp.biz('C1')) = 3);
 
 -- Varredura 2: expira T3/T4, encerra active (T3), pending (T4) e a linha pré-existente de S1 (saneamento)
-create temp table run2 (trial_expired int, grace_canceled int, billing_rows_ended int, stale_paused int);
+create temp table run2 (trial_expired int, grace_canceled int, billing_rows_ended int, stale_paused int, cancel_finalized int);
 grant all on run2 to service_role;
 insert into run2 select * from run_subscription_lifecycle();
 select pg_temp.check('varredura 2: 2 trials expirados (T3 e T4)', (select trial_expired from run2) = 2);
 select pg_temp.check('varredura 2: 3 linhas encerradas (T3 active, T4 pending, S1 saneamento)', (select billing_rows_ended from run2) = 3);
+select pg_temp.check('varredura 2: 0 cancelamentos a pedido finalizados', (select cancel_finalized from run2) = 0);
 select pg_temp.check('T3: trialing com trial vencido → expired', (pg_temp.sub('T3')).status = 'expired');
 select pg_temp.check('T3: linha active encerrada na expiração do trial',
   (select status = 'ended' and ended_at is not null from billing_subscriptions where business_id = pg_temp.biz('T3') and provider_subscription_id = 'sub_T3'));

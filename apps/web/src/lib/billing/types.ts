@@ -20,6 +20,13 @@ export type BillingSubscription = {
   cycle: "monthly";
   method: PaymentMethod;
   nextDueDate: string;
+  /**
+   * Fim da recorrência (YYYY-MM-DD, C4b-2/C4b-3): o Asaas não gera cobranças com vencimento
+   * após esta data. null = sem fim definido. A E6 provou que o lote noturno marca EXPIRED a
+   * assinatura com endDate anterior ao próximo vencimento (D13) — EXPIRED não significa que
+   * não há cobrança pendente; reler as cobranças em vez de presumir pelo status.
+   */
+  endDate: string | null;
   externalReference: string | null;
   deleted: boolean;
 };
@@ -41,6 +48,8 @@ export type BillingCharge = {
   status: BillingChargeStatus;
   amountCents: number;
   dueDate: string;
+  /** Data em que a cobrança foi paga (YYYY-MM-DD); null quando ainda não paga. */
+  paymentDate: string | null;
   method: PaymentMethod;
   /** Página de pagamento hospedada pelo provedor (dados de cartão nunca passam pelo nosso servidor). */
   checkoutUrl: string | null;
@@ -72,6 +81,14 @@ export type UpdateSubscriptionInput = {
   description?: string;
   /** true: aplica também às cobranças já geradas e pendentes. Padrão do provedor: só às futuras. */
   updatePendingCharges?: boolean;
+  /**
+   * Fim da recorrência (YYYY-MM-DD, C4b-3): o Asaas não gera cobranças com vencimento após
+   * esta data; as já geradas e pendentes são preservadas. Para cancelar no fim do ciclo pago,
+   * o fim é o dia anterior ao vencimento da próxima cobrança (cancel_at − 1 dia, E6 H1/H2).
+   * null limpa o fim e retoma a geração (E6 H3). Só o fim, sem valor nem descrição, é uma
+   * atualização válida.
+   */
+  endDate?: string | null;
 };
 
 export type CreateChargeInput = {
@@ -136,7 +153,21 @@ export interface BillingProvider {
   getCharge(id: string): Promise<BillingCharge>;
   findChargeByExternalReference(externalReference: string): Promise<BillingCharge | null>;
   /**
-   * Cobranças JÁ GERADAS de uma assinatura, ordenadas por vencimento (inclui removidas, com deleted = true).
+   * Remove uma cobrança (DELETE /payments/{id}). Cobrança paga → o provedor recusa (400).
+   * A remoção não apaga o registro local: o evento PAYMENT_DELETED (ou um GET por id) é a
+   * fonte confiável da remoção (D1) — a listagem abaixo nunca a traria.
+   */
+  deleteCharge(id: string): Promise<{ id: string; deleted: boolean }>;
+  /**
+   * Restaura uma cobrança removida (POST /payments/{id}/restore). O restore desfaz o deleted
+   * e preserva o status (D11): vencida volta vencida, vigente volta pendente. Não reativa a
+   * assinatura removida (D10) — reler a assinatura em vez de presumir.
+   */
+  restoreCharge(id: string): Promise<BillingCharge>;
+  /**
+   * Cobranças JÁ GERADAS de uma assinatura, ordenadas por vencimento. A listagem EXCLUI as
+   * removidas (D1, homologação E6) — uma cobrança ausente daqui pode estar removida ou ainda
+   * não gerada; quem precisa distinguir usa getCharge (por id) ou o evento PAYMENT_DELETED.
    * A próxima cobrança da recorrência pode ainda não existir: quem chama não deve presumir que está na lista.
    */
   listSubscriptionCharges(subscriptionId: string, options?: { status?: BillingChargeStatus }): Promise<BillingCharge[]>;

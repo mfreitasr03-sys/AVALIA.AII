@@ -23,7 +23,7 @@ export function safeExternalReference(reference: string | null): string | null {
 
 const metadataSchema = z.object({
   kind: z.enum(["financial", "reconcile", "dispute"]),
-  action: z.enum(["confirmed", "overdue", "refunded", "canceled"]).nullable(),
+  action: z.enum(["confirmed", "overdue", "refunded", "canceled", "restored"]).nullable(),
   reason: z.string().regex(/^[a-z0-9_]+$/).nullable(),
   payment_id: z.string().min(1),
   customer_id: z.string().min(1),

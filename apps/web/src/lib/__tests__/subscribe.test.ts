@@ -27,7 +27,7 @@ function fakeAdmin(rpc: Partial<Record<string, Rpc>> = {}) {
 
 const sub = (over: Record<string, unknown> = {}) => ({
   id: "sub_1", customerId: "cus_1", status: "active", amountCents: 2990, cycle: "monthly", method: "pix",
-  nextDueDate: "2026-12-12", externalReference: "row-1", deleted: false, ...over,
+  nextDueDate: "2026-12-12", endDate: null, externalReference: "row-1", deleted: false, ...over,
 });
 function fakeProvider(over: Record<string, unknown> = {}) {
   return {

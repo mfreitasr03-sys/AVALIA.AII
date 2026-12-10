@@ -17,8 +17,13 @@ import { z } from "zod";
 import { ownValue, reaisToCents } from "./asaas";
 import type { PaymentMethod } from "./types";
 
-export type FinancialAction = "confirmed" | "overdue" | "refunded" | "canceled";
-export type ReconcileReason = "partial_refund" | "refund_in_progress" | "restored" | "received_in_cash_undone" | "unsupported_method";
+/**
+ * Ações financeiras (vão para apply_payment_event). "restored" entrou aqui na C4b-2 (E7):
+ * uma cobrança removida e restaurada, paga depois, deve conceder (E6 X3c) — antes era só
+ * conciliação e o pagamento posterior caía em ignored_stale sem franquia.
+ */
+export type FinancialAction = "confirmed" | "overdue" | "refunded" | "canceled" | "restored";
+export type ReconcileReason = "partial_refund" | "refund_in_progress" | "received_in_cash_undone" | "unsupported_method";
 export type DisputeStage = "requested" | "in_dispute" | "awaiting_reversal";
 
 /** Fatos da cobrança necessários ao processamento financeiro (sem dados pessoais). */
@@ -81,7 +86,6 @@ export const IRRELEVANT_ASAAS_EVENTS = new Set([
 const RECONCILE_EVENTS: Record<string, ReconcileReason> = {
   PAYMENT_PARTIALLY_REFUNDED: "partial_refund",
   PAYMENT_REFUND_IN_PROGRESS: "refund_in_progress",
-  PAYMENT_RESTORED: "restored",
   PAYMENT_RECEIVED_IN_CASH_UNDONE: "received_in_cash_undone",
 };
 
@@ -91,7 +95,15 @@ const DISPUTE_EVENTS: Record<string, DisputeStage> = {
   PAYMENT_AWAITING_CHARGEBACK_REVERSAL: "awaiting_reversal",
 };
 
-const STATE_EVENTS = new Set(["PAYMENT_CONFIRMED", "PAYMENT_RECEIVED", "PAYMENT_OVERDUE", "PAYMENT_REFUNDED", "PAYMENT_DELETED"]);
+// PAYMENT_RESTORED é financeiro desde a C4b-2 (E7): apply_payment_event tem o ramo 'restored'.
+const STATE_EVENTS = new Set([
+  "PAYMENT_CONFIRMED",
+  "PAYMENT_RECEIVED",
+  "PAYMENT_OVERDUE",
+  "PAYMENT_REFUNDED",
+  "PAYMENT_DELETED",
+  "PAYMENT_RESTORED",
+]);
 
 const METHOD: Record<string, PaymentMethod> = { CREDIT_CARD: "card", PIX: "pix", BOLETO: "boleto", UNDEFINED: "any" };
 
@@ -179,6 +191,8 @@ export function normalizeAsaasEvent(body: unknown): NormalizeResult {
       return { ok: true, event: { ...base, kind: "financial", action: "overdue", charge } };
     case "PAYMENT_REFUNDED":
       return { ok: true, event: { ...base, kind: "financial", action: "refunded", charge } };
+    case "PAYMENT_RESTORED":
+      return { ok: true, event: { ...base, kind: "financial", action: "restored", charge } };
     default: // PAYMENT_DELETED
       return { ok: true, event: { ...base, kind: "financial", action: "canceled", charge } };
   }

@@ -94,6 +94,14 @@ if [ -f "$ROOT/supabase/tests/lifecycle.sql" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Cancelamento local da assinatura (C4b-2, E7)
+# ---------------------------------------------------------------------------
+if [ -f "$ROOT/supabase/tests/cancellation.sql" ]; then
+  echo "== cancelamento local da assinatura"
+  $PSQL -f "$ROOT/supabase/tests/cancellation.sql"
+fi
+
+# ---------------------------------------------------------------------------
 # Limpeza LGPD (E2): purga de contas excluídas e de mensagens descartadas
 # ---------------------------------------------------------------------------
 if [ -f "$ROOT/supabase/tests/cleanup.sql" ]; then
