@@ -1,5 +1,5 @@
 import "server-only";
-import type { WhatsappStatus } from "@anota/shared";
+import type { WhatsappStatus } from "@avalia/shared";
 import { getAppUrl, getServerConfig, MissingConfigError, requireZapiClientToken } from "@/lib/env";
 import type { AdminClient } from "@/lib/supabase/admin";
 import type { WhatsappConnectionRow } from "@/types/database";

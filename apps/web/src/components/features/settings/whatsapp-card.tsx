@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useFormState } from "react-dom";
-import type { WhatsappStatus } from "@anota/shared";
+import type { WhatsappStatus } from "@avalia/shared";
 import { saveWhatsappCredentials } from "@/app/(app)/configuracoes/actions";
 import { Field } from "@/components/forms/field";
 import { SubmitButton } from "@/components/forms/submit-button";

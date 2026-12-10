@@ -1,4 +1,4 @@
-import type { MessageStatus } from "@anota/shared";
+import type { MessageStatus } from "@avalia/shared";
 
 export type StatusTone = "neutral" | "success" | "warning" | "danger" | "info";
 

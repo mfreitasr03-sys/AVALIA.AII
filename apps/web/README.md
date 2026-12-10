@@ -1,6 +1,6 @@
 # apps/web
 
-App Next.js 14 (App Router) do Anota.Ai: frontend PWA, Server Actions e route handlers.
+App Next.js 14 (App Router) do Avalia.AI: frontend PWA, Server Actions e route handlers.
 
 ## Rodar localmente
 

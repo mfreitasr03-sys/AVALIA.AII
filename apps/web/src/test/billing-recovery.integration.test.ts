@@ -74,7 +74,7 @@ function asaasBody(id: string, event: string, payment: Record<string, unknown>) 
 async function webhook(body: unknown) {
   const { POST } = await import("@/app/api/webhooks/asaas/route");
   const res = await POST(
-    new NextRequest("https://app.anota.test/api/webhooks/asaas", {
+    new NextRequest("https://app.avalia.test/api/webhooks/asaas", {
       method: "POST",
       body: JSON.stringify(body),
       headers: { "content-type": "application/json", "asaas-access-token": TOKEN },
@@ -87,7 +87,7 @@ async function job(authorization: string | null = `Bearer ${CRON}`) {
   const { POST } = await import("@/app/api/jobs/billing-events/route");
   const headers: Record<string, string> = {};
   if (authorization !== null) headers.authorization = authorization;
-  const res = await POST(new NextRequest("https://app.anota.test/api/jobs/billing-events", { method: "POST", headers }));
+  const res = await POST(new NextRequest("https://app.avalia.test/api/jobs/billing-events", { method: "POST", headers }));
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 

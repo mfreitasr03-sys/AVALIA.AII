@@ -24,7 +24,7 @@ export function clientIpFrom(headers: Headers): string | null {
 export function withUtm(url: string): string {
   const target = new URL(url);
   target.searchParams.set("utm_source", "whatsapp");
-  target.searchParams.set("utm_medium", "anota_ai");
+  target.searchParams.set("utm_medium", "avalia_ai");
   target.searchParams.set("utm_campaign", "pedido_avaliacao");
   return target.toString();
 }

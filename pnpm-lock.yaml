@@ -17,7 +17,7 @@ importers:
 
   apps/web:
     dependencies:
-      '@anota/shared':
+      '@avalia/shared':
         specifier: workspace:*
         version: link:../../packages/shared
       '@radix-ui/react-label':

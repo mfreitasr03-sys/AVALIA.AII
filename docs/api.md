@@ -1,4 +1,4 @@
-# Anota.Ai — API, webhooks e jobs
+# Avalia.AI — API, webhooks e jobs
 
 > Route handlers em `apps/web/src/app/api`. Toda entrada é validada com Zod.
 > Ao criar um endpoint novo, atualize este arquivo.
@@ -92,7 +92,7 @@ Em `src/app/(app)/clientes/actions.ts`:
 
 | Método | Rota | O que faz (planejado) |
 | --- | --- | --- |
-| POST | `/api/billing/checkout` | (planejado, não implementado) Criaria o checkout de assinatura no Asaas, com os planos vigentes do catálogo (`@anota/shared`): Essencial R$ 29,90/mês e Profissional R$ 59,90/mês |
+| POST | `/api/billing/checkout` | (planejado, não implementado) Criaria o checkout de assinatura no Asaas, com os planos vigentes do catálogo (`@avalia/shared`): Essencial R$ 29,90/mês e Profissional R$ 59,90/mês |
 | POST | `/api/billing/portal` | (planejado, não implementado) Área/link de gestão da assinatura pelo cliente — formato a definir sobre o Asaas (não existe portal do Stripe) |
 
 ## Rotas públicas

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { parsePhoneNumberFromString } from "libphonenumber-js";
-import { TEMPLATE_MAX_LENGTH } from "@anota/shared";
+import { TEMPLATE_MAX_LENGTH } from "@avalia/shared";
 import { ONBOARDING_SEGMENTS } from "@/lib/onboarding";
 
 // ---------------------------------------------------------------------------

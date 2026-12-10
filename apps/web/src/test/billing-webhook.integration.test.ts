@@ -82,7 +82,7 @@ async function webhook(body: unknown, token: string | null = TOKEN, raw?: string
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (token !== null) headers["asaas-access-token"] = token;
   const res = await POST(
-    new NextRequest("https://app.anota.test/api/webhooks/asaas", { method: "POST", body: raw ?? JSON.stringify(body), headers }),
+    new NextRequest("https://app.avalia.test/api/webhooks/asaas", { method: "POST", body: raw ?? JSON.stringify(body), headers }),
   );
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }

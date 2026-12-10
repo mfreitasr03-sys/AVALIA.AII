@@ -19,7 +19,7 @@ import "server-only";
 // consistência imediata garantida); só procura — e devolve unconfirmed enquanto não achar.
 // Dados do pagador (nome, CPF/CNPJ, e-mail) só vão ao provedor: não são gravados nem registrados em log.
 
-import { PLANS, type Plan } from "@anota/shared";
+import { PLANS, type Plan } from "@avalia/shared";
 import { z } from "zod";
 import type { AdminClient } from "@/lib/supabase/admin";
 import type { Database } from "@/types/database";
@@ -223,7 +223,7 @@ async function ensureSubscription(
         amountCents: PLANS[input.plan].priceCents,
         method: input.method,
         nextDueDate: dueDate,
-        description: `Anota.Ai — plano ${PLANS[input.plan].label}`,
+        description: `Avalia.AI — plano ${PLANS[input.plan].label}`,
         externalReference: lease.rowId,
       }),
   );

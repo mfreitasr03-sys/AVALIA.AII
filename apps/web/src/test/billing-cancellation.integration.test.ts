@@ -159,7 +159,7 @@ function asaasBody(id: string, event: string, payment: Record<string, unknown>) 
 async function webhook(body: unknown) {
   const { POST } = await import("@/app/api/webhooks/asaas/route");
   const res = await POST(
-    new NextRequest("https://app.anota.test/api/webhooks/asaas", {
+    new NextRequest("https://app.avalia.test/api/webhooks/asaas", {
       method: "POST",
       headers: { "content-type": "application/json", "asaas-access-token": TOKEN },
       body: JSON.stringify(body),

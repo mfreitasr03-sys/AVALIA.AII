@@ -1,5 +1,5 @@
 import "server-only";
-import type { ConsentSource } from "@anota/shared";
+import type { ConsentSource } from "@avalia/shared";
 import { computeScheduledFor, type SendWindow } from "@/lib/sending/schedule";
 import { generateMessageToken } from "@/lib/sending/render";
 import type { AdminClient } from "@/lib/supabase/admin";

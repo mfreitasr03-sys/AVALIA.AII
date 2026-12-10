@@ -1,7 +1,7 @@
 // Tipos, enums e constantes de negócio compartilhados entre web e funções.
 // Mantenha em sincronia com supabase/migrations e docs/spec.md.
 
-export const PRODUCT_NAME = "Anota.Ai";
+export const PRODUCT_NAME = "Avalia.AI";
 
 /**
  * Planos à venda. Créditos = mensagens por ciclo da assinatura (não acumulam entre ciclos).

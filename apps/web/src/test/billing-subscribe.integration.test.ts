@@ -571,7 +571,7 @@ describeIfDb("início da assinatura (C4a)", () => {
       { id: "pay_C3b", customer, subscription: "sub_C3", value: 29.9, dueDate: (() => { const d = new Date(`${spToday()}T12:00:00Z`); d.setUTCMonth(d.getUTCMonth() + 1); return d.toISOString().slice(0, 10); })() },
     );
     const { POST } = await import("@/app/api/webhooks/asaas/route");
-    const hook = await POST(new NextRequest("https://app.anota.test/api/webhooks/asaas", {
+    const hook = await POST(new NextRequest("https://app.avalia.test/api/webhooks/asaas", {
       method: "POST",
       headers: { "content-type": "application/json", "asaas-access-token": TOKEN },
       body: JSON.stringify({ id: "evt_C4A_1", event: "PAYMENT_RECEIVED", dateCreated: "2026-12-05 10:00:00",
@@ -585,7 +585,7 @@ describeIfDb("início da assinatura (C4a)", () => {
     expect((await state(biz)).sub.provider_subscription_id).toBe("sub_C3");
 
     const { POST: job } = await import("@/app/api/jobs/billing-events/route");
-    await job(new NextRequest("https://app.anota.test/api/jobs/billing-events", { method: "POST", headers: { authorization: `Bearer ${CRON}` } }));
+    await job(new NextRequest("https://app.avalia.test/api/jobs/billing-events", { method: "POST", headers: { authorization: `Bearer ${CRON}` } }));
     const [ev] = await sql<{ result: string }>("select result from webhook_events where provider = 'asaas' and external_id = 'evt_C4A_1'");
     expect(ev!.result).toBe("applied");
     expect((await state(biz)).sub).toMatchObject({ status: "active", plan: "essencial", pending_plan: null });

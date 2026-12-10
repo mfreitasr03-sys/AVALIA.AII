@@ -1,6 +1,6 @@
 // Importação de atendimentos por CSV (T04): nome,whatsapp,data_atendimento,hora_atendimento
 
-import { SEND_RULES } from "@anota/shared";
+import { SEND_RULES } from "@avalia/shared";
 import { normalizePhoneBR } from "@/lib/validation";
 import { zonedTimeToUtc } from "@/lib/sending/schedule";
 

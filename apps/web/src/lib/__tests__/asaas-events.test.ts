@@ -20,7 +20,7 @@ function body(event: string, billingType = "PIX", payment: Record<string, unknow
       netValue: 28.41,
       billingType,
       status: "RECEIVED",
-      description: "Anota.Ai Essencial — Salão da Ana",
+      description: "Avalia.AI Essencial — Salão da Ana",
       externalReference: "biz-1",
       invoiceUrl: "https://sandbox.asaas.com/i/abc",
       creditCard: { creditCardNumber: "4444", creditCardBrand: "VISA", creditCardToken: "tok_SECRETO" },
@@ -60,7 +60,7 @@ describe("normalizeAsaasEvent: concessão por forma de pagamento", () => {
     expect(ok({ ...body("PAYMENT_RECEIVED", method), id: "evt_sozinho" })).toMatchObject({ kind: "financial", action: "confirmed" });
   });
 
-  it("forma de pagamento que o Anota.Ai não vende vai para conciliação, sem conceder", () => {
+  it("forma de pagamento que o Avalia.AI não vende vai para conciliação, sem conceder", () => {
     expect(ok(body("PAYMENT_RECEIVED", "DEBIT_CARD"))).toMatchObject({ kind: "reconcile", reason: "unsupported_method" });
     expect(ok(body("PAYMENT_CONFIRMED", "TRANSFER"))).toMatchObject({ kind: "reconcile", reason: "unsupported_method" });
     expect(ok(body("PAYMENT_RECEIVED", "UNDEFINED"))).toMatchObject({ kind: "reconcile", reason: "unsupported_method" });

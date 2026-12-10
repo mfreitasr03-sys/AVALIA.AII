@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useFormState } from "react-dom";
-import { OPT_OUT_FOOTER, TEMPLATE_MAX_LENGTH } from "@anota/shared";
+import { OPT_OUT_FOOTER, TEMPLATE_MAX_LENGTH } from "@avalia/shared";
 import { saveTemplateStep } from "@/app/(app)/onboarding/actions";
 import { Field } from "@/components/forms/field";
 import { SubmitButton } from "@/components/forms/submit-button";

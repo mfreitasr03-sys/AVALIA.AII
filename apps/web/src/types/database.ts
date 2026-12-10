@@ -16,7 +16,7 @@ import type {
   SubscriptionPlan,
   SubscriptionStatus,
   WhatsappStatus,
-} from "@anota/shared";
+} from "@avalia/shared";
 
 type Timestamp = string;
 

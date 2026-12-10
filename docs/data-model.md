@@ -1,4 +1,4 @@
-# Anota.Ai — Modelo de dados
+# Avalia.AI — Modelo de dados
 
 > Schema: `supabase/migrations/` (`20261205000000_initial_schema` → `20261205030100_explicit_grants`).
 > Ao alterar o banco, crie uma nova migração e atualize este arquivo.
@@ -306,7 +306,7 @@ View **`billing_events_attention`** (só service role; `security_invoker`): even
 | `mark_checkout_creation(row_id, token, step)` | só service role (C4a): grava o marcador antes de criar cliente/assinatura no provedor; `already_marked` = criação anterior sem confirmação (não criar); `lost` sem o token vigente |
 | `clear_checkout_creation(row_id, step, token = null, confirm_absent = false)` | só service role (C4a): limpa o marcador quando a criação comprovadamente não ocorreu — com token (recusa comprovada na própria execução: HTTP 400 com erros do Asaas, 401/403) ou sem token (conciliação manual: exige `confirm_absent`, marcador com 1 hora ou mais e nenhuma reserva vigente; invalida o token da última reserva) |
 | `release_credit(message_id)` | só service role: devolve o consumo em aberto após recusa confirmada; `lost` se a concessão estiver encerrada ou vencida |
-| `plan_credits(plan)` | só service role: créditos por ciclo (`essencial` 20, `profissional` 50, `trial` 10; planos antigos: nulo). Fonte única no banco; teste de integração compara com `@anota/shared` |
+| `plan_credits(plan)` | só service role: créditos por ciclo (`essencial` 20, `profissional` 50, `trial` 10; planos antigos: nulo). Fonte única no banco; teste de integração compara com `@avalia/shared` |
 | `plan_offer(plan)` | só service role: créditos, preço e pacote dos planos vendáveis (planos antigos não retornam linha) |
 | `claim_billing_events(limit, provider = 'asaas', lease_seconds = 120)` | só service role: reserva atômica de eventos pendentes (`FOR UPDATE SKIP LOCKED`, condições revalidadas na linha travada), incrementa `attempts` e define `locked_until`; ignora esgotados e reservas vigentes |
 | `finish_billing_event(id, lock_token, result, reconcile_reason)` | só service role: conclui com o resultado, só com o token da reserva vigente; false se já concluído ou se a reserva passou a outro processador; nunca marca como resolvido |

@@ -1,11 +1,11 @@
-# Anota.Ai — Especificação Funcional do MVP
+# Avalia.AI — Especificação Funcional do MVP
 
 > Fonte de verdade do produto. Versão 1.0 — dezembro de 2026.
 > Toda regra de negócio tem um código `RN-xx`; o código e os testes devem citá-lo.
 
 ## 1. Visão geral
 
-O Anota.Ai envia, pelo WhatsApp do próprio estabelecimento, um pedido de avaliação no Google para cada cliente atendido, X horas após o atendimento (padrão 2h), e mostra no painel quantas mensagens saíram, quantos clicaram e quantas avaliações novas apareceram.
+O Avalia.AI envia, pelo WhatsApp do próprio estabelecimento, um pedido de avaliação no Google para cada cliente atendido, X horas após o atendimento (padrão 2h), e mostra no painel quantas mensagens saíram, quantos clicaram e quantas avaliações novas apareceram.
 
 - **Planos:** Essencial R$ 29,90/mês (20 mensagens por ciclo) ou Profissional R$ 59,90/mês (50 mensagens por ciclo), com pacotes adicionais; trial de 7 dias e 10 mensagens, sem cartão. Detalhes em §4.3.
 - **Persona:** dono(a) de salão, barbearia, clínica de estética ou consultório odontológico, 1 a 3 unidades, 30–50 anos, não técnico, vive no WhatsApp, faturamento de R$ 15k–80k/mês, com perfil no Google (ou querendo ter).
@@ -229,7 +229,7 @@ Regras de acesso: sem sessão → `/login?next=...`; onboarding pendente → qua
 
 - **RN-17 — Consentimento:** só dispara para cliente com `consent_at` preenchido. Origem registrada: `manual` (checkbox), `csv_declaration` (declaração na importação) ou `test` (o próprio dono).
 - **RN-12 — Descadastro e exclusão:** resposta "SAIR", "PARAR" ou "STOP" (sem diferenciar maiúsculas e acentos) no WhatsApp cria `opt_outs` para o telefone naquele negócio; envios futuros ficam `skipped_opt_out`. "Excluir dados do cliente" apaga nome e telefone do cliente e todos os atendimentos e mensagens ligados a ele; o telefone continua em `opt_outs` se já estava lá.
-- O negócio é o **controlador** dos dados dos clientes dele; o Anota.Ai é o **operador**. Os Termos de Uso trazem a cláusula de tratamento de dados.
+- O negócio é o **controlador** dos dados dos clientes dele; o Avalia.AI é o **operador**. Os Termos de Uso trazem a cláusula de tratamento de dados.
 - Dados do cliente final: só nome, WhatsApp, data do atendimento e consentimento. Nada de CPF, e-mail ou dados de saúde.
 - Conteúdo das mensagens não é armazenado; só status, datas e template usado.
 - IP de clique só como hash; `click_events` com mais de 90 dias são apagados.

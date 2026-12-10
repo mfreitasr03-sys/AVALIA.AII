@@ -9,8 +9,8 @@ import "server-only";
 // validade de cada um. As filtragens por estado são feitas em TS (as linhas por negócio são
 // poucas) para não depender de operadores do PostgREST além de eq/order/limit.
 
-import type { Plan } from "@anota/shared";
-import { PLANS } from "@anota/shared";
+import type { Plan } from "@avalia/shared";
+import { PLANS } from "@avalia/shared";
 import type { AdminClient } from "@/lib/supabase/admin";
 import type { Database } from "@/types/database";
 

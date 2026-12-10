@@ -9,7 +9,7 @@ webhooks) usam só o contrato de `lib/billing/types.ts`; a implementação atual
 | --- | --- | --- |
 | `ASAAS_API_KEY` | sim | — (sem ela, `getBillingProvider()` lança `MissingConfigError` antes de qualquer requisição) |
 | `ASAAS_BASE_URL` | não | `https://api-sandbox.asaas.com/v3` (produção: `https://api.asaas.com/v3`) |
-| `ASAAS_USER_AGENT` | não | `Anota.Ai/1.0` (o Asaas exige User-Agent em contas criadas a partir de 13/06/2024) |
+| `ASAAS_USER_AGENT` | não | `Avalia.AI/1.0` (o Asaas exige User-Agent em contas criadas a partir de 13/06/2024) |
 
 Chave de sandbox (`$aact_hmlg_`) com URL de produção, ou o contrário, é recusada na criação do cliente.
 A chave vai só no cabeçalho `access_token` e nunca aparece em erros ou logs.
@@ -46,7 +46,7 @@ Valores em centavos; datas `YYYY-MM-DD`; retornos normalizados, sem dados pessoa
   assinatura já foi cancelada localmente (M-1 da auditoria E7), nunca para o cancelamento a pedido com ciclo vigente.
 
 `BillingCharge.checkoutUrl` é a página de pagamento hospedada pelo Asaas (`invoiceUrl`): dados de cartão
-não passam pelo servidor do Anota.Ai.
+não passam pelo servidor do Avalia.AI.
 
 ## Erros (`BillingError.kind`)
 
@@ -97,7 +97,7 @@ timeout como inconclusivo, consultar antes de repetir e manter o mesmo `external
 | `PAYMENT_PARTIALLY_REFUNDED`, `PAYMENT_REFUND_IN_PROGRESS`, `PAYMENT_RECEIVED_IN_CASH_UNDONE` | `reconcile` (sem efeito automático) |
 | `PAYMENT_CHARGEBACK_REQUESTED`, `PAYMENT_CHARGEBACK_DISPUTE`, `PAYMENT_AWAITING_CHARGEBACK_REVERSAL` | `dispute` (`requested` / `in_dispute` / `awaiting_reversal`), sem efeito nesta etapa |
 | `SUBSCRIPTION_CREATED` / `SUBSCRIPTION_UPDATED` / `SUBSCRIPTION_INACTIVATED` / `SUBSCRIPTION_DELETED` | `subscription/created` / `updated` / `inactivated` / `deleted` (C4b-3/E8 — só decisão, sem efeito local; o provedor não emite `SUBSCRIPTION_CANCELED`) |
-| `SUBSCRIPTION_SPLIT_*` | `ignored/irrelevant` (sem split no Anota.Ai) |
+| `SUBSCRIPTION_SPLIT_*` | `ignored/irrelevant` (sem split no Avalia.AI) |
 | eventos conhecidos sem efeito (criação, visualização, split, risco etc.) | `ignored/irrelevant` |
 | qualquer outro | `ignored/unknown` |
 
@@ -172,7 +172,7 @@ chama `recoverBillingEvents` (`lib/billing/recover-events.ts`): lotes de 25 por 
    assinaturas. Vencido o prazo, a próxima tentativa assume com token novo (e volta a procurar antes de criar).
 2. Cliente: reaproveita `provider_customer_id`; senão procura por `externalReference = business_id`; senão cria.
 3. `link_billing_subscription` grava o cliente (o processador confere o cliente do evento).
-4. Assinatura: procura por `externalReference = id da linha`; senão cria (valor do catálogo `@anota/shared`).
+4. Assinatura: procura por `externalReference = id da linha`; senão cria (valor do catálogo `@avalia/shared`).
    Encontrada com outro cliente ou outro valor → `conflict` (conciliação manual).
 5. `link_billing_subscription` grava a assinatura em `subscriptions.provider_subscription_id`. Evento que chegue antes
    fica pendente (sem vínculo) e é aplicado pelo job da C3d depois do vínculo; quem ativa é o pagamento confirmado.
@@ -796,7 +796,7 @@ select b.id as row_id, b.business_id, biz.name as negocio, b.plan, b.status,
 
 | Etapa | `externalReference` | Chave alternativa (independe da referência) |
 | --- | --- | --- |
-| Cliente | `business_id` | CPF/CNPJ do pagador (pedir ao dono do negócio; não é guardado no Anota.Ai) |
+| Cliente | `business_id` | CPF/CNPJ do pagador (pedir ao dono do negócio; não é guardado no Avalia.AI) |
 | Assinatura | `row_id` (id da linha em `billing_subscriptions`) | `provider_customer_id` já vinculado |
 
 ### 3. Conferências (todas obrigatórias, registrando data/hora de cada uma)

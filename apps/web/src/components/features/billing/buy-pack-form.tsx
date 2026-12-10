@@ -1,7 +1,7 @@
 "use client";
 
 import { useFormState } from "react-dom";
-import { PLANS, type Plan } from "@anota/shared";
+import { PLANS, type Plan } from "@avalia/shared";
 import { buyPackAction } from "@/app/(app)/planos/actions";
 import { SubmitButton } from "@/components/forms/submit-button";
 import { Alert } from "@/components/ui/alert";

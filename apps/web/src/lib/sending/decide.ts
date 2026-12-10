@@ -3,7 +3,7 @@
 // conexão → janela → limite diário.
 // Função pura: o worker busca os dados, chama decideMessage e aplica o resultado.
 
-import { SEND_RULES, SENDING_ALLOWED, type MessageStatus, type SubscriptionStatus, type WhatsappStatus } from "@anota/shared";
+import { SEND_RULES, SENDING_ALLOWED, type MessageStatus, type SubscriptionStatus, type WhatsappStatus } from "@avalia/shared";
 import { isWithinWindow, nextAllowedSendTime, startOfLocalDay, type SendWindow } from "./schedule";
 
 export type DecisionInput = {

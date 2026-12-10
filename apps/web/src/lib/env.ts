@@ -29,7 +29,7 @@ export function getBillingConfig() {
   return {
     asaasApiKey: process.env.ASAAS_API_KEY || undefined,
     asaasBaseUrl: process.env.ASAAS_BASE_URL || "https://api-sandbox.asaas.com/v3",
-    asaasUserAgent: process.env.ASAAS_USER_AGENT || "Anota.Ai/1.0",
+    asaasUserAgent: process.env.ASAAS_USER_AGENT || "Avalia.AI/1.0",
     /** Token enviado pelo Asaas no cabeçalho asaas-access-token (32 a 255 caracteres). */
     asaasWebhookToken: process.env.ASAAS_WEBHOOK_TOKEN || undefined,
   };

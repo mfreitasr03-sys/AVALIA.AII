@@ -26,7 +26,7 @@ function mockFetch(...responses: Array<Response | Error>) {
 }
 
 function provider(fetchImpl: typeof fetch): BillingProvider {
-  return createAsaasProvider({ apiKey: KEY, baseUrl: ASAAS_SANDBOX_URL, userAgent: "Anota.Ai/1.0", fetch: fetchImpl });
+  return createAsaasProvider({ apiKey: KEY, baseUrl: ASAAS_SANDBOX_URL, userAgent: "Avalia.AI/1.0", fetch: fetchImpl });
 }
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
@@ -80,7 +80,7 @@ describe("Asaas: requisições e autenticação", () => {
     const [call] = f.calls;
     expect(call!.url).toBe("https://api-sandbox.asaas.com/v3/customers");
     expect(call!.init.method).toBe("POST");
-    expect(call!.init.headers).toMatchObject({ access_token: KEY, "User-Agent": "Anota.Ai/1.0", "Content-Type": "application/json" });
+    expect(call!.init.headers).toMatchObject({ access_token: KEY, "User-Agent": "Avalia.AI/1.0", "Content-Type": "application/json" });
     expect(JSON.parse(String(call!.init.body))).toEqual({
       name: "Salão",
       cpfCnpj: DOC,
@@ -183,7 +183,7 @@ describe("Asaas: listSubscriptionCharges (GET /subscriptions/{id}/payments)", ()
     expect(await provider(f.fn).listSubscriptionCharges("sub_123")).toEqual([]);
     expect(f.calls[0]!.url).toBe("https://api-sandbox.asaas.com/v3/subscriptions/sub_123/payments?offset=0&limit=100");
     expect(f.calls[0]!.init.method).toBe("GET");
-    expect(f.calls[0]!.init.headers).toMatchObject({ access_token: KEY, "User-Agent": "Anota.Ai/1.0" });
+    expect(f.calls[0]!.init.headers).toMatchObject({ access_token: KEY, "User-Agent": "Avalia.AI/1.0" });
   });
 
   it("uma cobrança, normalizada com a assinatura", async () => {
@@ -417,11 +417,11 @@ describe("Asaas: configuração", () => {
   it("com variáveis: usa sandbox por padrão e o User-Agent configurado", async () => {
     process.env.ASAAS_API_KEY = KEY;
     delete process.env.ASAAS_BASE_URL;
-    process.env.ASAAS_USER_AGENT = "AnotaAi-Homolog/1.0";
+    process.env.ASAAS_USER_AGENT = "AvaliaAi-Homolog/1.0";
     const f = mockFetch(json(chargeDto));
     await getBillingProvider({ fetch: f.fn }).getCharge("pay_1");
     expect(f.calls[0]!.url.startsWith(ASAAS_SANDBOX_URL)).toBe(true);
-    expect(f.calls[0]!.init.headers).toMatchObject({ "User-Agent": "AnotaAi-Homolog/1.0" });
+    expect(f.calls[0]!.init.headers).toMatchObject({ "User-Agent": "AvaliaAi-Homolog/1.0" });
   });
 
   it("chave e ambiente trocados são recusados", () => {

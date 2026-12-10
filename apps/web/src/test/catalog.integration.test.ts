@@ -1,13 +1,13 @@
-// Paridade entre o catálogo do banco (plan_credits / plan_offer) e o de @anota/shared.
+// Paridade entre o catálogo do banco (plan_credits / plan_offer) e o de @avalia/shared.
 // Qualquer divergência falha aqui: os valores não podem mudar só de um lado.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Pool } from "pg";
-import { LEGACY_PLANS, PLANS, TRIAL } from "@anota/shared";
+import { LEGACY_PLANS, PLANS, TRIAL } from "@avalia/shared";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const describeIfDb = DATABASE_URL ? describe : describe.skip;
 
-describeIfDb("catálogo: banco x @anota/shared", () => {
+describeIfDb("catálogo: banco x @avalia/shared", () => {
   let pool: Pool;
   beforeAll(() => {
     pool = new Pool({ connectionString: DATABASE_URL });

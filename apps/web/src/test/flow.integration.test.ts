@@ -23,8 +23,8 @@ Object.assign(process.env, {
   ZAPI_CLIENT_TOKEN: "client-token-teste",
   ZAPI_WEBHOOK_SECRET: "whsec-teste",
   CRON_SECRET: "cron-teste",
-  NEXT_PUBLIC_APP_URL: "https://app.anota.test",
-  NEXT_PUBLIC_SHORT_LINK_BASE: "https://anota.test",
+  NEXT_PUBLIC_APP_URL: "https://app.avalia.test",
+  NEXT_PUBLIC_SHORT_LINK_BASE: "https://avalia.test",
   CLICK_IP_HASH_SALT: "sal-teste",
 });
 
@@ -157,14 +157,14 @@ async function register(name: string, phone: string, consent: boolean) {
 
 async function runCron(secret = "cron-teste") {
   const { GET } = await import("@/app/api/jobs/send/route");
-  const res = await GET(new NextRequest("https://app.anota.test/api/jobs/send", { headers: { authorization: `Bearer ${secret}` } }));
+  const res = await GET(new NextRequest("https://app.avalia.test/api/jobs/send", { headers: { authorization: `Bearer ${secret}` } }));
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 
 async function webhook(payload: unknown, secret = "whsec-teste") {
   const { POST } = await import("@/app/api/webhooks/zapi/route");
   const res = await POST(
-    new NextRequest(`https://app.anota.test/api/webhooks/zapi?secret=${secret}`, {
+    new NextRequest(`https://app.avalia.test/api/webhooks/zapi?secret=${secret}`, {
       method: "POST",
       body: JSON.stringify(payload),
       headers: { "content-type": "application/json" },
@@ -176,7 +176,7 @@ async function webhook(payload: unknown, secret = "whsec-teste") {
 async function webhookRaw(body: string, secret = "whsec-teste") {
   const { POST } = await import("@/app/api/webhooks/zapi/route");
   const res = await POST(
-    new NextRequest(`https://app.anota.test/api/webhooks/zapi?secret=${secret}`, {
+    new NextRequest(`https://app.avalia.test/api/webhooks/zapi?secret=${secret}`, {
       method: "POST",
       body,
       headers: { "content-type": "application/json" },
@@ -237,7 +237,7 @@ describeIfDb("fluxo de ponta a ponta: conectar → cadastrar → cron → clique
     // Onboarding concluído, feito como o usuário (RLS + permissões de coluna).
     await asOwner(
       `update businesses set segment = 'salao', phone_e164 = '+5521988887777',
-         review_url = 'https://search.google.com/local/writereview?placeid=ChIJtesteAnota1',
+         review_url = 'https://search.google.com/local/writereview?placeid=ChIJtesteAvalia1',
          send_window_start = '00:00', send_window_end = '23:59', send_weekdays = '{0,1,2,3,4,5,6}',
          onboarding_step = 4, onboarding_completed_at = now()`,
     );
@@ -277,7 +277,7 @@ describeIfDb("fluxo de ponta a ponta: conectar → cadastrar → cron → clique
     expect(view.status).toBe("pending_qr");
     expect(view.lastError).toBeNull();
     expect(view.qr).toBe("data:image/png;base64,QRFAKE");
-    expect(zapi.webhookUrl).toBe("https://app.anota.test/api/webhooks/zapi?secret=whsec-teste");
+    expect(zapi.webhookUrl).toBe("https://app.avalia.test/api/webhooks/zapi?secret=whsec-teste");
   });
 
   it("webhook de conexão leva para 'connected'", async () => {
@@ -307,7 +307,7 @@ describeIfDb("fluxo de ponta a ponta: conectar → cadastrar → cron → clique
     expect(ana.provider_message_id).toBe("WAMSG1");
     expect(zapi.sent[0]).toEqual({
       phone: "5521999991234",
-      message: `Oi, Ana! Aqui é do Salão da Ana. Avalie: https://anota.test/r/${ana.token}\n\nPara não receber mais mensagens, responda SAIR.`,
+      message: `Oi, Ana! Aqui é do Salão da Ana. Avalie: https://avalia.test/r/${ana.token}\n\nPara não receber mais mensagens, responda SAIR.`,
       messageId: "WAMSG1",
     });
     expect((await runCron()).body).toMatchObject({ claimed: 0 }); // nada repetido
@@ -322,7 +322,7 @@ describeIfDb("fluxo de ponta a ponta: conectar → cadastrar → cron → clique
     const { GET } = await import("@/app/r/[token]/route");
     const ana = await message("+5521999991234");
     const click = (ua: string) =>
-      GET(new NextRequest(`https://anota.test/r/${ana.token}`, { headers: { "user-agent": ua, "x-forwarded-for": "200.1.2.3" } }), {
+      GET(new NextRequest(`https://avalia.test/r/${ana.token}`, { headers: { "user-agent": ua, "x-forwarded-for": "200.1.2.3" } }), {
         params: { token: ana.token },
       });
 
@@ -334,7 +334,7 @@ describeIfDb("fluxo de ponta a ponta: conectar → cadastrar → cron → clique
     expect(human.status).toBe(302);
     const location = new URL(human.headers.get("location") ?? "");
     expect(location.origin + location.pathname).toBe("https://search.google.com/local/writereview");
-    expect(location.searchParams.get("placeid")).toBe("ChIJtesteAnota1");
+    expect(location.searchParams.get("placeid")).toBe("ChIJtesteAvalia1");
     expect(location.searchParams.get("utm_source")).toBe("whatsapp");
     const after = await message("+5521999991234");
     expect(after.click_count).toBe(1);
@@ -345,7 +345,7 @@ describeIfDb("fluxo de ponta a ponta: conectar → cadastrar → cron → clique
     );
     expect(events).toEqual({ n: 2, hashed: 2 });
 
-    const missing = await GET(new NextRequest("https://anota.test/r/zzzzzzzz"), { params: { token: "zzzzzzzz" } });
+    const missing = await GET(new NextRequest("https://avalia.test/r/zzzzzzzz"), { params: { token: "zzzzzzzz" } });
     expect(missing.status).toBe(404);
   });
 
