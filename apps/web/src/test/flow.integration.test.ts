@@ -369,6 +369,17 @@ describeIfDb("fluxo de ponta a ponta: conectar → cadastrar → cron → clique
     expect(zapi.sent.length).toBe(sentBefore);
   });
 
+  it("reimportação de quem pediu SAIR: nada é agendado (E10, RN-12)", async () => {
+    // Sem a checagem de opt-out na criação, a reimportação contava o telefone como
+    // "agendado" e a mensagem só era descartada depois, no worker.
+    const result = await register("Carla", "+5521977776666", true);
+    expect(result).toEqual({ scheduled: 0, skipped: 1 });
+    expect((await message("+5521977776666")).status).toBe("skipped_opt_out");
+    const sentBefore = zapi.sent.length;
+    await runCron();
+    expect(zapi.sent.length).toBe(sentBefore);
+  });
+
   it("privacidade: o SAIR fica registrado só com metadados, sem texto nem telefone", async () => {
     const logged = await loggedEvent("received:IN-1");
     expect(logged?.event_type).toBe("ReceivedCallback");

@@ -126,7 +126,7 @@ Retenção e purga (LGPD, E2) — mesmo agendamento diário (`supabase/cron/sche
 
 ### `opt_outs`
 
-`phone_e164` + `source` (`whatsapp_reply`, `link`, `owner`). Único por negócio. Sobrevive à exclusão do cliente, para o descadastro continuar valendo.
+`phone_e164` + `source` (`whatsapp_reply`, `link`, `owner`). Único por negócio. Sobrevive à exclusão do cliente, para o descadastro continuar valendo. Hoje só `whatsapp_reply` é gravado pelo código (webhook Z-API, RN-12); `link` refere-se à página `/sair/[token]`, que não será construída (decisão E10), e `owner` não tem produtor atual — os dois valores existem no enum histórico (`20261205000000_initial_schema.sql`) e seguem sem uso.
 
 ### `subscriptions`
 
