@@ -116,6 +116,7 @@ describe("Asaas: requisições e autenticação", () => {
       cycle: "monthly",
       method: "any",
       nextDueDate: "2026-12-12",
+      endDate: null,
       externalReference: "biz-1",
       deleted: false,
     });
@@ -150,6 +151,7 @@ describe("Asaas: requisições e autenticação", () => {
       status: "pending",
       amountCents: 800,
       dueDate: "2026-12-06",
+      paymentDate: null,
       method: "pix",
       checkoutUrl: "https://sandbox.asaas.com/i/abc",
       externalReference: "pack-1",
@@ -194,6 +196,7 @@ describe("Asaas: listSubscriptionCharges (GET /subscriptions/{id}/payments)", ()
         status: "received",
         amountCents: 2990,
         dueDate: "2026-12-06",
+        paymentDate: null,
         method: "card",
         checkoutUrl: "https://sandbox.asaas.com/i/abc",
         externalReference: "pack-1",
@@ -282,6 +285,55 @@ describe("Asaas: listSubscriptionCharges (GET /subscriptions/{id}/payments)", ()
     const f = mockFetch();
     expect(await errorOf(provider(f.fn).listSubscriptionCharges("../payments"))).toMatchObject({ kind: "rejected" });
     expect(f.count()).toBe(0);
+  });
+});
+
+describe("Asaas: cancelamento local (C4b-2, E7) — endDate, delete/restore de cobrança, paymentDate", () => {
+  it("updateSubscription só com endDate: PUT válido (o refine aceita só endDate); leitura devolve endDate", async () => {
+    const f = mockFetch(json({ ...subscriptionDto, endDate: "2027-01-17" }));
+    const p = provider(f.fn);
+    const updated = await p.updateSubscription("sub_123", { endDate: "2027-01-17" });
+    expect(updated.endDate).toBe("2027-01-17");
+    expect(f.calls[0]!.init.method).toBe("PUT");
+    expect(JSON.parse(String(f.calls[0]!.init.body))).toEqual({ updatePendingPayments: false, endDate: "2027-01-17" });
+  });
+
+  it("updateSubscription com endDate null: limpa o fim (null vai no corpo, não some)", async () => {
+    const f = mockFetch(json(subscriptionDto));
+    const p = provider(f.fn);
+    const updated = await p.updateSubscription("sub_123", { endDate: null });
+    expect(updated.endDate).toBeNull();
+    expect(JSON.parse(String(f.calls[0]!.init.body))).toEqual({ updatePendingPayments: false, endDate: null });
+  });
+
+  it("updateSubscription sem nada para atualizar é recusado antes de qualquer requisição", async () => {
+    const f = mockFetch(json(subscriptionDto));
+    const p = provider(f.fn);
+    await expect(p.updateSubscription("sub_123", {})).rejects.toBeInstanceOf(BillingError);
+    expect(f.count()).toBe(0);
+  });
+
+  it("deleteCharge: DELETE /payments/{id}; restoreCharge: POST /payments/{id}/restore com paymentDate", async () => {
+    const f = mockFetch(
+      json({ id: "pay_1", deleted: true }),
+      json({ ...chargeDto, status: "OVERDUE", paymentDate: null, deleted: false }),
+    );
+    const p = provider(f.fn);
+    expect(await p.deleteCharge("pay_1")).toEqual({ id: "pay_1", deleted: true });
+    expect(f.calls[0]!.init.method).toBe("DELETE");
+    expect(f.calls[0]!.url).toBe("https://api-sandbox.asaas.com/v3/payments/pay_1");
+    const restored = await p.restoreCharge("pay_1");
+    expect(restored.status).toBe("overdue");
+    expect(restored.paymentDate).toBeNull();
+    expect(restored.deleted).toBe(false);
+    expect(f.calls[1]!.init.method).toBe("POST");
+    expect(f.calls[1]!.url).toBe("https://api-sandbox.asaas.com/v3/payments/pay_1/restore");
+  });
+
+  it("getCharge mapeia paymentDate quando a cobrança já foi paga", async () => {
+    const f = mockFetch(json({ ...chargeDto, status: "RECEIVED", paymentDate: "2026-12-06" }));
+    const p = provider(f.fn);
+    expect((await p.getCharge("pay_1")).paymentDate).toBe("2026-12-06");
   });
 });
 

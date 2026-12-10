@@ -25,6 +25,8 @@ let businessId = "";
 const faults = { failApply: 0 };
 /** Cobranças já geradas por assinatura, como o Asaas devolveria em GET /subscriptions/{id}/payments. */
 const asaasCharges: Record<string, { id: string; dueDate: string }[]> = {};
+/** Próximo vencimento por assinatura, como o Asaas devolveria em GET /subscriptions/{id} (D2: fim do ciclo vigente). */
+const asaasNextDueDate: Record<string, string | null> = {};
 const asaasCalls: string[] = [];
 /** Assinaturas que o Asaas responde com 404 (ex.: removidas). */
 const asaasMissing = new Set<string>();
@@ -37,7 +39,14 @@ function spDate(offsetDays: number, months = 0): string {
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
   const d = new Date(`${today}T12:00:00Z`);
   d.setUTCDate(d.getUTCDate() + offsetDays);
-  if (months) d.setUTCMonth(d.getUTCMonth() + months);
+  if (months) {
+    // setUTCMonth estoura o dia para o mês seguinte (30/11 + 3 meses → 02/03, não 28/02);
+    // travar no último dia do mês-alvo para o ciclo continuar mensal exato (E7: 10/12/2026).
+    const day = d.getUTCDate();
+    d.setUTCDate(1);
+    d.setUTCMonth(d.getUTCMonth() + months);
+    d.setUTCDate(Math.min(day, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate()));
+  }
   return d.toISOString().slice(0, 10);
 }
 const D1 = spDate(-3);
@@ -118,6 +127,23 @@ describeIfDb("webhook Asaas: rota → fila → apply_payment_event", () => {
       }
       if (url.origin === ASAAS_ORIGIN) {
         asaasCalls.push(url.pathname);
+        // E7 (A-5): resolveCycle consulta a assinatura quando a listagem não traz cobrança posterior.
+        const sub = url.pathname.match(/^\/v3\/subscriptions\/([^/]+)$/);
+        if (sub) {
+          if (asaasMissing.has(sub[1]!)) return new Response("Not found", { status: 404 });
+          return Response.json({
+            object: "subscription",
+            id: sub[1],
+            customer: "cus_W1",
+            billingType: "PIX",
+            value: 29.9,
+            nextDueDate: asaasNextDueDate[sub[1]!] ?? null,
+            cycle: "MONTHLY",
+            status: "ACTIVE",
+            description: "Salão da Ana — Essencial",
+            endDate: null,
+          });
+        }
         const match = url.pathname.match(/^\/v3\/subscriptions\/([^/]+)\/payments$/);
         if (!match || asaasMissing.has(match[1]!)) return new Response("Not found", { status: 404 });
         const charges = (asaasCharges[match[1]!] ?? []).map((c) => ({
@@ -149,6 +175,8 @@ describeIfDb("webhook Asaas: rota → fila → apply_payment_event", () => {
       { id: "pay_W1", dueDate: D1 },
       { id: "pay_W2", dueDate: D2 },
     ];
+    // Próximo ciclo da assinatura: D3 (spDate(-3, 2)); o teste da A-5 o altera para o caso negativo.
+    asaasNextDueDate.sub_W1 = spDate(-3, 2);
   });
 
   afterAll(async () => {
@@ -317,11 +345,18 @@ describeIfDb("webhook Asaas: rota → fila → apply_payment_event", () => {
     expect(await count("select 1 from payments where provider_payment_id = 'pay_PK9'")).toBe(0);
   });
 
-  it("próxima cobrança ainda não gerada: fica pendente (não presume data)", async () => {
-    const res = await webhook(asaasBody("evt_W2_received", "PAYMENT_RECEIVED", { id: "pay_W2", subscription: "sub_W1", dueDate: D2, originalDueDate: D2 }));
-    expect(res.body).toMatchObject({ processed: false });
-    expect((await eventRow("evt_W2_received"))!.error).toMatch(/próxima cobrança/);
-    expect(await count("select 1 from payments where provider_payment_id = 'pay_W2'")).toBe(0);
+  it("A-5 negativo: listagem sem cobrança posterior e nextDueDate sem ciclo posterior — fica pendente (não presume data)", async () => {
+    // A cobrança seguinte (D3) ainda não foi gerada e o nextDueDate da assinatura não aponta para depois de D2.
+    asaasNextDueDate.sub_W1 = D2;
+    try {
+      const res = await webhook(asaasBody("evt_W2_received", "PAYMENT_RECEIVED", { id: "pay_W2", subscription: "sub_W1", dueDate: D2, originalDueDate: D2 }));
+      expect(res.body).toMatchObject({ processed: false });
+      expect(asaasCalls).toContain("/v3/subscriptions/sub_W1"); // o fallback consultou a assinatura
+      expect((await eventRow("evt_W2_received"))!.error).toMatch(/próxima cobrança/);
+      expect(await count("select 1 from payments where provider_payment_id = 'pay_W2'")).toBe(0);
+    } finally {
+      asaasNextDueDate.sub_W1 = spDate(-3, 2);
+    }
   });
 
   it("falha de processamento: evento gravado antes do 200 e mantido pendente; a próxima entrega retoma", async () => {

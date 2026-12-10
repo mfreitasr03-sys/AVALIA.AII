@@ -95,8 +95,16 @@ const subscriptionInput = z.object({
   externalReference: ref,
 });
 const subscriptionUpdate = z
-  .object({ amountCents: cents.optional(), description: z.string().max(500).optional(), updatePendingCharges: z.boolean().optional() })
-  .refine((v) => v.amountCents !== undefined || v.description !== undefined, "nada para atualizar");
+  .object({
+    amountCents: cents.optional(),
+    description: z.string().max(500).optional(),
+    updatePendingCharges: z.boolean().optional(),
+    endDate: isoDate.nullable().optional(),
+  })
+  .refine(
+    (v) => v.amountCents !== undefined || v.description !== undefined || v.endDate !== undefined,
+    "nada para atualizar",
+  );
 const chargeInput = z.object({
   customerId: providerId,
   amountCents: cents,
@@ -119,6 +127,7 @@ const subscriptionDto = z.object({
   cycle: z.string(),
   billingType: z.string(),
   nextDueDate: isoDate,
+  endDate: isoDate.nullish(),
   externalReference: z.string().nullish(),
   deleted: z.boolean().nullish(),
 });
@@ -129,6 +138,7 @@ const chargeDto = z.object({
   status: z.string(),
   value: z.number(),
   dueDate: isoDate,
+  paymentDate: isoDate.nullish(),
   billingType: z.string(),
   invoiceUrl: z.string().url().nullish(),
   externalReference: z.string().nullish(),
@@ -165,6 +175,7 @@ function toSubscription(d: z.infer<typeof subscriptionDto>): BillingSubscription
     cycle: "monthly",
     method: ownValue(METHOD_FROM_ASAAS, d.billingType) ?? "any",
     nextDueDate: d.nextDueDate,
+    endDate: d.endDate ?? null,
     externalReference: d.externalReference ?? null,
     deleted: d.deleted ?? false,
   };
@@ -177,6 +188,7 @@ function toCharge(d: z.infer<typeof chargeDto>): BillingCharge {
     status: ownValue(CHARGE_STATUS, d.status) ?? "unknown",
     amountCents: reaisToCents(d.value),
     dueDate: d.dueDate,
+    paymentDate: d.paymentDate ?? null,
     method: ownValue(METHOD_FROM_ASAAS, d.billingType) ?? "any",
     checkoutUrl: d.invoiceUrl ?? null,
     externalReference: d.externalReference ?? null,
@@ -343,6 +355,8 @@ export function createAsaasProvider(config: AsaasConfig): BillingProvider {
         value: data.amountCents === undefined ? undefined : centsToReais(data.amountCents),
         description: data.description,
         updatePendingPayments: data.updatePendingCharges ?? false,
+        // endDate (C4b-3): null limpa o fim e retoma a geração; ausente não toca o fim.
+        endDate: data.endDate === undefined ? undefined : data.endDate,
       });
       return toSubscription(dto);
     },
@@ -374,10 +388,23 @@ export function createAsaasProvider(config: AsaasConfig): BillingProvider {
     findChargeByExternalReference(externalReference) {
       return findOne("/payments", externalReference, chargeDto, toCharge);
     },
+    // DELETE /payments/{id}: remove a cobrança. Paga → 400 invalid_action (o Asaas recusa).
+    // Sem chamador nesta etapa (a remoção de cobranças futuras é a C4b-3, E8).
+    async deleteCharge(id) {
+      const dto = await request("DELETE", `/payments/${idPath(id)}`, deleteDto);
+      return { id: dto.id, deleted: dto.deleted };
+    },
+    // POST /payments/{id}/restore: restaura a cobrança removida (D10/D11: preserva o status,
+    // não reativa a assinatura). Sem chamador nesta etapa (E8, se precisar reverter uma remoção).
+    async restoreCharge(id) {
+      return toCharge(await request("POST", `/payments/${idPath(id)}/restore`, chargeDto));
+    },
     // GET /subscriptions/{id}/payments — só cobranças já geradas (o Asaas gera as recorrentes com
-    // antecedência, mas a próxima pode ainda não existir). A resposta é paginada (hasMore); a documentação
-    // do endpoint não lista offset/limit na requisição, então eles seguem a convenção das demais listagens
-    // do Asaas — confirmar no sandbox. Só leitura: falhas são "unavailable", nunca "uncertain".
+    // antecedência, mas a próxima pode ainda não existir). A listagem EXCLUI as removidas (D1,
+    // homologação E6): ausência aqui não prova remoção — usar getCharge ou PAYMENT_DELETED.
+    // A resposta é paginada (hasMore); a documentação do endpoint não lista offset/limit na
+    // requisição, então eles seguem a convenção das demais listagens do Asaas — confirmar no
+    // sandbox. Só leitura: falhas são "unavailable", nunca "uncertain".
     async listSubscriptionCharges(subscriptionId, options = {}) {
       const id = idPath(subscriptionId);
       let status: string | undefined;

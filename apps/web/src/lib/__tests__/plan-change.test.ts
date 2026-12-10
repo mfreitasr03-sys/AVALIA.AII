@@ -22,8 +22,8 @@ function fakeAdmin(over: Record<string, unknown> = {}) {
   };
   return { admin: admin as never, calls };
 }
-const sub = (amountCents: number, method = "pix") => ({ id: "sub_1", customerId: "cus_1", status: "active", amountCents, cycle: "monthly", method, nextDueDate: "2027-01-10", externalReference: null, deleted: false });
-const charge = (amountCents: number, status = "pending") => ({ id: "pay", customerId: "cus_1", subscriptionId: "sub_1", status, amountCents, dueDate: "2027-01-10", method: "pix", checkoutUrl: null, externalReference: null, deleted: false });
+const sub = (amountCents: number, method = "pix") => ({ id: "sub_1", customerId: "cus_1", status: "active", amountCents, cycle: "monthly", method, nextDueDate: "2027-01-10", endDate: null, externalReference: null, deleted: false });
+const charge = (amountCents: number, status = "pending") => ({ id: "pay", customerId: "cus_1", subscriptionId: "sub_1", status, amountCents, dueDate: "2027-01-10", paymentDate: null, method: "pix", checkoutUrl: null, externalReference: null, deleted: false });
 function provider(over: Record<string, unknown> = {}) {
   return {
     updateSubscription: vi.fn(async () => sub(2990)),

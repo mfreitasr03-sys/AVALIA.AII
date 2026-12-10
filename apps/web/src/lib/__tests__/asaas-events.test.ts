@@ -78,10 +78,17 @@ describe("normalizeAsaasEvent: demais eventos relevantes", () => {
     }
   });
 
+  // C4b-2 (E7): PAYMENT_RESTORED virou evento financeiro — cobrança removida e restaurada,
+  // paga depois, deve conceder (E6 X3c); antes era só conciliação e o pagamento caía em ignored_stale.
+  it("PAYMENT_RESTORED → financeiro/restored (qualquer forma de pagamento)", () => {
+    for (const method of ["CREDIT_CARD", "PIX", "BOLETO"]) {
+      expect(ok(body("PAYMENT_RESTORED", method))).toMatchObject({ kind: "financial", action: "restored" });
+    }
+  });
+
   it.each([
     ["PAYMENT_PARTIALLY_REFUNDED", "partial_refund"],
     ["PAYMENT_REFUND_IN_PROGRESS", "refund_in_progress"],
-    ["PAYMENT_RESTORED", "restored"],
     ["PAYMENT_RECEIVED_IN_CASH_UNDONE", "received_in_cash_undone"],
   ])("%s → conciliação (%s), sem ação financeira", (event, reason) => {
     const e = ok(body(event, "CREDIT_CARD"));

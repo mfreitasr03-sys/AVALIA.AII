@@ -218,6 +218,11 @@ export function saoPauloDate(instant: string | Date): string {
   return SP_DATE.format(typeof instant === "string" ? new Date(instant) : instant);
 }
 
+/** Índice mensal (ano * 12 + mês) de uma data civil YYYY-MM-DD — mesma regra da guarda rejected_period do banco. */
+function monthIndex(date: string): number {
+  return Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7));
+}
+
 /** Ciclo gravado em payments, se o pagamento já existe; null se ele ainda não foi registrado. */
 async function recordedCycle(
   admin: AdminClient,
@@ -259,10 +264,36 @@ async function resolveCycle(
   } catch (error) {
     return { fail: `listSubscriptionCharges: ${technicalMessage(error)}` };
   }
-  const next = charges
+  let next = charges
     .filter((c) => !c.deleted && c.id !== meta.payment_id && c.dueDate > due)
     .map((c) => c.dueDate)
     .sort()[0];
+  if (next && monthIndex(next) - monthIndex(due) !== 1) {
+    // A-1 (correção da auditoria E7): a listagem EXCLUI as removidas (D1) — se a cobrança
+    // seguinte foi removida e já existe uma posterior, a listagem devolve a posterior e o
+    // ciclo calculado teria 2 meses (o banco rejeitaria com rejected_period, que usa esta
+    // mesma diferença de índice mensal). Tratar como ausente e confirmar pelo nextDueDate.
+    next = undefined;
+  }
+  if (!next) {
+    // A-5 (E7; D1/D2/D6 da homologação E6): a listagem EXCLUI as removidas e a próxima cobrança
+    // pode ainda não estar gerada (lote noturno) — a ausência na listagem não distingue
+    // "removida" de "ainda não gerada", e tomar a cobrança do ciclo posterior como fim daria um
+    // ciclo de 2 meses (rejected_period) ou esgotaria o evento. Confirma pelo nextDueDate da
+    // assinatura (D2: já aponta para a próxima cobrança): se for posterior ao vencimento do
+    // pagamento, é o fim do ciclo. Premissa: a remoção não move o nextDueDate (E6 T2, inalterado
+    // após a remoção da C1); se o provedor mover, as guardas rejected_period /
+    // rejected_cycle_overlap do banco capturam o fim errado (visível, não silencioso).
+    try {
+      const sub = await provider().getSubscription(meta.subscription_id!);
+      if (sub.nextDueDate > due) next = sub.nextDueDate;
+    } catch (error) {
+      return { fail: `getSubscription: ${technicalMessage(error)}` };
+    }
+    // A-1: o nextDueDate também pode apontar 2+ meses à frente (pagamento 2+ meses atrasado
+    // com a cobrança intermediária removida); não presumir data — o evento fica pendente.
+    if (next && monthIndex(next) - monthIndex(due) !== 1) next = undefined;
+  }
   if (!next) return { fail: "próxima cobrança da assinatura ainda não gerada no Asaas" };
   return { due, next };
 }
