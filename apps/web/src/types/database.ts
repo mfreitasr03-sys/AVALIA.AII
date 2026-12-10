@@ -596,7 +596,11 @@ export type Database = {
       };
       revert_subscription_cancellation: {
         Args: { p_business_id: string };
-        Returns: "ok" | "not_requested" | "already_canceled" | "unknown_business";
+        Returns: "ok" | "not_requested" | "already_canceled" | "unknown_business" | "effectuation_in_progress";
+      };
+      abandon_pending_checkout: {
+        Args: { p_business_id: string };
+        Returns: "ok" | "not_open" | "in_progress" | "too_recent" | "unknown_business";
       };
       request_plan_change: {
         Args: { p_business_id: string; p_plan: Plan; p_confirm_upgrade?: boolean; p_requested_by?: string | null };

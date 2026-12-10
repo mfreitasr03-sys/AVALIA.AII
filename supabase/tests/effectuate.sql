@@ -201,7 +201,14 @@ begin
   update subscriptions set cancel_requested_at = null, cancel_at = null where business_id = pg_temp.biz('I');
   f := finish_cancel_effectuation(pg_temp.biz('I'), r.token, 'effectuate', 'done', null, null);
   perform pg_temp.check('I: pedido sumiu entre claim e finish → lost', f = 'lost');
-  perform pg_temp.check('I: sem op registrada', pg_temp.ops('I') = 0);
+  -- E9: o 'lost' por mudança de direção registra op 'uncertain' (antes era silencioso)
+  perform pg_temp.check('I: op uncertain registrada', pg_temp.ops('I') = 1
+    and exists (select 1 from subscription_cancellation_ops
+                 where business_id = pg_temp.biz('I') and outcome = 'uncertain'
+                   and error like '%direção mudou%'));
+  perform pg_temp.check('I: trava liberada',
+    (pg_temp.sub('I')).cancel_effectuate_locked_until is null
+    and (pg_temp.sub('I')).cancel_effectuate_token is null);
 end $$;
 -- I: trava vencida → lost (fencing por prazo)
 do $$

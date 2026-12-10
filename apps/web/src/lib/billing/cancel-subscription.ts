@@ -7,7 +7,9 @@ import "server-only";
 // O envio continua até a finalização; a assinatura só vira 'canceled' no lifecycle, quando o
 // provedor confirmar a efetivação (cancel_provider_confirmed_at, E8) e cancel_at for alcançado.
 // revertCancellation: limpa o pedido + cancel_at; MANTÉM cancel_provider_confirmed_at para a
-// E8 saber que o provedor ainda tem endDate a limpar.
+// E8 saber que o provedor ainda tem endDate a limpar. Recusa 'effectuation_in_progress'
+// enquanto a trava de 120 s da efetivação estiver vigente (M-1 da auditoria E8, mitigação E9:
+// a reversão nesse instante deixaria o endDate estranho no provedor sem compensação).
 
 import type { AdminClient } from "@/lib/supabase/admin";
 
@@ -19,7 +21,10 @@ export type RequestCancellationResult =
 
 export type RevertCancellationResult =
   | { status: "reverted" }
-  | { status: "refused"; reason: "not_requested" | "already_canceled" | "unknown_business" }
+  | {
+      status: "refused";
+      reason: "not_requested" | "already_canceled" | "unknown_business" | "effectuation_in_progress";
+    }
   | { status: "retry"; reason: string };
 
 export async function requestCancellation(

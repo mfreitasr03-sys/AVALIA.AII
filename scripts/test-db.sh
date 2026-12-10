@@ -110,6 +110,15 @@ if [ -f "$ROOT/supabase/tests/effectuate.sql" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Telas de planos e cobrança (E9): guarda da reversão, finish 'lost' com op
+# 'uncertain' e descarte do checkout não concluído
+# ---------------------------------------------------------------------------
+if [ -f "$ROOT/supabase/tests/planos.sql" ]; then
+  echo "== telas de planos e cobrança"
+  $PSQL -f "$ROOT/supabase/tests/planos.sql"
+fi
+
+# ---------------------------------------------------------------------------
 # Limpeza LGPD (E2): purga de contas excluídas e de mensagens descartadas
 # ---------------------------------------------------------------------------
 if [ -f "$ROOT/supabase/tests/cleanup.sql" ]; then

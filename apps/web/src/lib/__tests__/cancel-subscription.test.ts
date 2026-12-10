@@ -50,7 +50,7 @@ describe("revertCancellation (C4b-2)", () => {
   it("ok → reverted; recusas viram refused com o motivo", async () => {
     const { admin } = fakeAdmin({ revert_subscription_cancellation: { data: "ok", error: null } });
     expect(await revertCancellation(admin, { businessId: "biz" })).toEqual({ status: "reverted" });
-    for (const reason of ["not_requested", "already_canceled", "unknown_business"]) {
+    for (const reason of ["not_requested", "already_canceled", "unknown_business", "effectuation_in_progress"]) {
       const f = fakeAdmin({ revert_subscription_cancellation: { data: reason, error: null } });
       expect(await revertCancellation(f.admin, { businessId: "biz" })).toEqual({ status: "refused", reason });
     }

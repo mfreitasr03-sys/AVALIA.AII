@@ -211,12 +211,12 @@ chama `recoverBillingEvents` (`lib/billing/recover-events.ts`): lotes de 25 por 
 - Pagador: nome, CPF/CNPJ (normalizado para dígitos) e e-mail só vão ao Asaas; nunca são gravados nem registrados.
 - Fora da C4a (divisão aprovada depois dela): troca de plano (C4b-1, implementada); pedido e reversão do
   cancelamento (C4b-2 — implementada na etapa E7, ver §C4b-2 abaixo) e sua efetivação no provedor
-  (C4b-3, ainda não implementada); expiração, tolerância e uso de pacotes após o fim da assinatura
+  (C4b-3, implementada na etapa E8, ver §C4b-3 abaixo); expiração, tolerância e uso de pacotes após o fim da assinatura
   (C4d — implementada na etapa E1, ver §C4d abaixo); compra de pacotes (C4e — implementada na etapa E4, ver
   §C4e abaixo); eventos de assinaturas anteriores pelo histórico (C4f — implementada na etapa E5, ver
   §C4f abaixo). A reassinatura reutiliza o
-  cliente do Asaas e mantém o histórico; seus eventos tardios são tratados pela C4f. Tela de planos e de troca de plano:
-  decisão de produto em aberto, sem etapa atribuída.
+  cliente do Asaas e mantém o histórico; seus eventos tardios são tratados pela C4f. Telas de planos e cobrança:
+  implementadas na etapa E9 (rota `/planos`, ver §Telas de planos e cobrança abaixo).
 
 ## Troca de plano agendada (C4b-1)
 
@@ -341,7 +341,10 @@ produto até o fim do ciclo pago; o envio não muda no pedido (a C4d já barra e
 - **`revertCancellation(admin, {businessId})`**: `revert_subscription_cancellation` limpa o pedido +
   `cancel_at` e **mantém** `cancel_provider_confirmed_at` (para a E8 saber que precisa limpar o `endDate`
   no provedor). Sem pedido → `not_requested`; após a finalização → `already_canceled` (o caminho é
-  reassinar, não reverter). Reversão e reassinatura não se sobrepõem (reverter exige `active`/`past_due`;
+  reassinar, não reverter). **E9 (mitigação do M-1 da auditoria E8):** com a trava de efetivação da C4b-3
+  vigente (`cancel_effectuate_locked_until > now()`), a reversão é recusada com `effectuation_in_progress`
+  — a efetivação em curso no provedor não pode ser desfeita no meio do caminho; com a trava vencida, a
+  reversão sucede. Reversão e reassinatura não se sobrepõem (reverter exige `active`/`past_due`;
   reassinar exige `canceled`/`expired`).
 - **Finalização no lifecycle:** `run_subscription_lifecycle` finaliza o pedido quando, ao mesmo tempo,
   o pedido existe, `now() >= cancel_at` e o provedor confirmou (`cancel_provider_confirmed_at` não nulo)
@@ -419,7 +422,10 @@ sem ops escritas.
   `cleanup` é pedido revertido com o flag setado (e recebe o `detail` da última op `effectuate`
   `done` — as cobranças removidas). `finish_cancel_effectuation` só registra o dono da reserva
   vigente e **re-checa o estado da direção** (pedido novo ou reversão entre o claim e o finish
-  invalida a conclusão — `lost`, o próximo job reavalia do zero). `done` move o flag (`effectuate`:
+  invalida a conclusão — `lost`, o próximo job reavalia do zero). **E9 (mitigação do M-1 da auditoria
+  E8):** o `lost` por mudança de direção registra op `effectuate` com outcome `uncertain` (e libera a
+  trava travada) — a corrida fica visível em `subscription_cancellation_ops` em vez de sumir; o `lost`
+  por token divergente ou prazo vencido continua silencioso, como antes. `done` move o flag (`effectuate`:
   grava `cancel_provider_confirmed_at`; `cleanup`: limpa); qualquer outro outcome só registra a op.
 - **Direção `effectuate` — caminho PUT** (status `active`/`past_due`, `endDate` alvo =
   `cancel_at` − 1 dia ≥ hoje SP): GET da assinatura primeiro — 404/`deleted` → `done` (o provedor
@@ -490,6 +496,65 @@ sem ops escritas.
   assinatura); integração `billing-cancel-effectuate.integration.test.ts` (effectuate PUT, PUT
   pulado, caminho DELETE (M-1), provedor já sem assinatura, cleanup, cleanup com provedor removido,
   webhooks `SUBSCRIPTION_*`).
+
+## Telas de planos e cobrança (E9)
+
+Rota `/planos` (`apps/web/src/app/(app)/planos/`, link "Planos" no `MainNav`; server component com
+`requireReadyBusiness`; resumo por `getBillingSummary` em `lib/billing/plan-summary.ts`, que lê tudo
+pelo admin client — `subscriptions`, `billing_subscriptions`, `subscription_plan_changes`,
+`pack_purchases`, `payments` e o saldo por `available_credits`). A página mostra o status da
+assinatura (Em teste/Ativa/Pagamento pendente/Expirada/Cancelada), o plano (com o selo "antigo, fora
+de venda" para `monthly`/`annual`), os créditos disponíveis (total + pacotes com validade), os dias de
+trial ou o fim do ciclo, o pedido de cancelamento (com `cancel_at` e se a efetivação no provedor já foi
+confirmada) e as últimas 5 cobranças. Os formulários são server actions com `useFormState` e redirecionam
+para o link do provedor quando há checkout (`subscribeAction`, `buyPackAction`).
+
+- **Assinar:** `subscribe-form.tsx` (plano + dados do pagador — nome, CPF/CNPJ, e-mail — que só vão ao
+  Asaas); pagamento padrão **cartão de crédito** (decisão de produto de Marlon). O formulário aparece
+  quando não há assinatura ou ela está `trialing`/`expired`/`canceled`.
+- **Trocar de plano:** `plan-change-form.tsx` (para o outro plano; upgrade exige confirmação explícita);
+  troca aberta aparece com o estado de sincronização e o botão de reversão (`revert-plan-change-form.tsx`).
+  **Limitação real:** `requestPlanChange` recusa cartão (`card_not_supported`) — alterar o valor exige
+  tokenização ainda não validada no sandbox; como a assinatura padrão é cartão, a troca é recusada para a
+  maioria dos assinantes até a validação. A tela avisa antes e a ação devolve a recusa com a explicação.
+  Plano antigo não tem troca: a tela orienta cancelar e assinar um plano à venda. Pedido de cancelamento
+  bloqueia a troca (reverta o cancelamento primeiro).
+- **Comprar pacote:** `buy-pack-form.tsx` (pacote do plano atual, 30 dias de validade); compra pendente
+  aparece com o aviso de aguardar a confirmação do pagamento.
+- **Cancelar / reverter:** `cancel-forms.tsx` (pedido: a assinatura continua ativa até o fim do ciclo pago;
+  reversão: a limpeza no provedor leva até 5 minutos — e, com a trava de efetivação vigente, é recusada
+  com `effectuation_in_progress`, "aguarde até 120 segundos", ver §C4b-2).
+- **Checkout em voo (M1 da auditoria E5.1):** quando há linha `pending` em `billing_subscriptions`, a
+  página mostra um alerta — nunca esconde o estado. Se a assinatura está ativa (pagamento tardio
+  reativou a antiga com o checkout em voo), o alerta explica que concluir o checkout criaria uma segunda
+  assinatura no provedor (dupla cobrança) e que a troca de plano fica indisponível até o próximo pagamento
+  mensal confirmar a assinatura antiga; se não está ativa, o formulário de assinar continua com o plano
+  do checkout pré-selecionado. Nos dois casos, o dono pode **descartar** o checkout
+  (`abandon-checkout-form.tsx` → `abandonPendingCheckout` → `abandon_pending_checkout`, nova função da
+  migração `20261222000000_e9_planos_mitigations.sql`, só service role): encerra a linha `pending` e limpa
+  o `pending_plan` **só** se for o do checkout e não houver troca aberta — com os mesmos critérios de
+  segurança da limpeza manual da C4a (reserva vencida + marcadores de criação > 1h ou nulos). O descarte
+  **não** restaura o vínculo: a troca segue devolvendo `not_linked` até o próximo pagamento mensal
+  reativar a linha antiga — a tela diz isso explicitamente. Retornos: `ok` / `not_open` (sem linha
+  aberta) / `in_progress` (reserva vigente) / `too_recent` (marcador recente) / `unknown_business`.
+  A decisão foi **não** estender o saneamento do lifecycle (a auditoria ofereceu "ou documentar o caminho
+  manual"): o descarte é iniciado pelo dono, na tela, com os critérios de segurança já testados.
+- **Mitigação do M-1 da auditoria E8 (médio, pré-produção):** as duas partes propostas foram implementadas
+  (migração `20261222000000_e9_planos_mitigations.sql`): (a) a reversão recusa `effectuation_in_progress`
+  enquanto a trava de 120 s do claim vigora; (b) o `finish` com `lost` por mudança de direção registra op
+  `effectuate` com outcome `uncertain` e libera a trava travada — a checagem de direção passou a vir
+  **antes** da de token/prazo (senão, com a trava vencida e a reversão feita no meio-tempo, o `lost` por
+  prazo engoliria a mudança de direção sem registro). O `lost` por token divergente ou prazo vencido
+  continua silencioso. A C4b-1 já tinha o padrão: `revert_plan_change` recusa `in_progress` com o lock
+  vigente e `finish_plan_change_sync` registra a op antes da checagem de stale — a C4b-3 não tinha
+  nenhum dos dois. O caso simétrico (pedido novo durante o cleanup) continua se auto-curando, agora com
+  a op `uncertain` registrando a corrida.
+- Testes: SQL em `supabase/tests/planos.sql` (44 checks + 4 `expect_error`: guarda da reversão, finish
+  `lost` nos dois sentidos com op `uncertain`, `lost` por token silencioso, descarte em todos os estados,
+  permissões) e atualização de `supabase/tests/effectuate.sql` (o `lost` por pedido sumido agora registra
+  op `uncertain`); unitários de `abandon-checkout.ts` e extensão de `cancel-subscription.test.ts`
+  (`effectuation_in_progress`); integração `billing-planos.integration.test.ts` (resumo ativo/em teste,
+  M1 ponta a ponta, descarte recusado com reserva vigente, guarda da reversão fim a fim).
 
 ## Ciclo de vida e pacotes pós-fim (C4d)
 
