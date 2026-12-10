@@ -1,7 +1,7 @@
 // Peças puras do webhook do Asaas (C3c): registro mínimo, leitura do registro, data local e catálogo.
 // Sem I/O: o processamento com banco e provedor fica em process-events.ts.
 
-import { PLANS, type Plan } from "@anota/shared";
+import { PLANS, type Plan } from "@avalia/shared";
 import { z } from "zod";
 import type { NormalizedAsaasEvent } from "./asaas-events";
 
@@ -10,7 +10,7 @@ import type { NormalizedAsaasEvent } from "./asaas-events";
 // ---------------------------------------------------------------------------
 
 /**
- * Só referências nos formatos que o próprio Anota.Ai gera: uuid (assinatura) ou pack:<business_id>:<purchase_id>,
+ * Só referências nos formatos que o próprio Avalia.AI gera: uuid (assinatura) ou pack:<business_id>:<purchase_id>,
  * com os dois identificadores em uuid (gerados pelo servidor; nunca informados pelo usuário).
  * Qualquer outro valor (texto livre, CPF, telefone, formatos incompletos) é guardado como null.
  */

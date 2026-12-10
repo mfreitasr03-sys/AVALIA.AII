@@ -1,4 +1,4 @@
-# CLAUDE.md — Anota.Ai
+# CLAUDE.md — Avalia.AI
 
 ## O que é este projeto
 Micro SaaS brasileiro que automatiza o pedido de avaliação no Google via WhatsApp
@@ -57,7 +57,7 @@ src/
 - Todo cliente atendido recebe o pedido — proibido filtrar por satisfação ou oferecer brinde (política do Google)
 - Mesmo telefone: no máximo 1 pedido por negócio a cada 30 dias
 - Trial: 7 dias sem cartão. Depois, bloqueia disparo se não assinar
-- Planos e créditos: RN-19 (cota por ciclo não acumula; pacote vence em 30 dias; catálogo em `@anota/shared`)
+- Planos e créditos: RN-19 (cota por ciclo não acumula; pacote vence em 30 dias; catálogo em `@avalia/shared`)
 - Limite MVP: 500 disparos/mês por conta (proteção contra abuso)
 - Ritmo anti-bloqueio: 1 mensagem a cada 20–45 s por número
 - Resposta "SAIR", "PARAR" ou "STOP" descadastra o telefone naquele negócio

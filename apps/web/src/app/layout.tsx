@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
-import { PRODUCT_NAME } from "@anota/shared";
+import { PRODUCT_NAME } from "@avalia/shared";
 import "./globals.css";
 
 const geistSans = localFont({

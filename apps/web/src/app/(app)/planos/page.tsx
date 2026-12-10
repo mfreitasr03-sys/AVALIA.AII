@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { LEGACY_PLANS, PLANS, type PaymentStatus, type Plan } from "@anota/shared";
+import { LEGACY_PLANS, PLANS, type PaymentStatus, type Plan } from "@avalia/shared";
 import { AbandonCheckoutForm } from "@/components/features/billing/abandon-checkout-form";
 import { BuyPackForm } from "@/components/features/billing/buy-pack-form";
 import { RevertCancelForm, RequestCancelForm } from "@/components/features/billing/cancel-forms";

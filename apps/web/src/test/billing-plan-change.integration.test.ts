@@ -153,7 +153,7 @@ async function pay(biz: { cus: string; subId: string }, chargeId: string, eventI
   const c = charge(chargeId);
   c.status = "RECEIVED";
   const { POST } = await import("@/app/api/webhooks/asaas/route");
-  const res = await POST(new NextRequest("https://app.anota.test/api/webhooks/asaas", {
+  const res = await POST(new NextRequest("https://app.avalia.test/api/webhooks/asaas", {
     method: "POST",
     headers: { "content-type": "application/json", "asaas-access-token": TOKEN },
     body: JSON.stringify({ id: eventId, event: "PAYMENT_RECEIVED", dateCreated: "2026-12-05 10:00:00",

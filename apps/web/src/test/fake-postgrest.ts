@@ -1,6 +1,6 @@
 // Tradutor mínimo REST → SQL para testes de integração SEM Docker.
 //
-// Cobre só o subconjunto da API do PostgREST que o servidor do Anota.Ai usa com o service role:
+// Cobre só o subconjunto da API do PostgREST que o servidor do Avalia.AI usa com o service role:
 // select de colunas simples, filtros eq/neq/in/is/gt/gte/lt/lte, order, limit, single,
 // count=exact (HEAD), insert/update/delete com return=representation e /rpc.
 // NÃO cobre: recursos embutidos (select com "tabela(...)"), RLS via JWT do usuário, Auth.

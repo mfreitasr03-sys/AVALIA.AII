@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { PRODUCT_NAME } from "@anota/shared";
+import { PRODUCT_NAME } from "@avalia/shared";
 import { signOut } from "@/app/(auth)/actions";
 import { MainNav } from "@/components/features/app/main-nav";
 import { Button } from "@/components/ui/button";

@@ -1,4 +1,4 @@
-import { PRODUCT_NAME } from "@anota/shared";
+import { PRODUCT_NAME } from "@avalia/shared";
 
 export default function AuthLayout({ children }: { children: React.ReactNode }) {
   return (

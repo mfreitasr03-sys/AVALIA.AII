@@ -1,4 +1,4 @@
-# Anota.Ai — Templates de WhatsApp
+# Avalia.AI — Templates de WhatsApp
 
 > Os três textos abaixo são os presets globais inseridos pela migração inicial.
 > Variáveis: `{nome_cliente}` (primeiro nome), `{nome_negocio}`, `{link_avaliacao}`.

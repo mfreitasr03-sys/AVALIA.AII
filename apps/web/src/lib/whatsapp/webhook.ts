@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { OPT_OUT_KEYWORDS } from "@anota/shared";
+import { OPT_OUT_KEYWORDS } from "@avalia/shared";
 
 // Payloads documentados em https://developer.z-api.io/webhooks (campo "momment" é grafado assim pela Z-API).
 

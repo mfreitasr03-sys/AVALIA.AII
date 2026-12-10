@@ -15,7 +15,7 @@ import "server-only";
 //
 // revertPlanChange: só enquanto nenhuma cobrança com o novo valor foi paga (conferido no provedor e no banco).
 
-import type { Plan } from "@anota/shared";
+import type { Plan } from "@avalia/shared";
 import type { AdminClient } from "@/lib/supabase/admin";
 import { BillingError, type BillingCharge, type BillingProvider } from "./types";
 

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { SEND_RULES } from "@anota/shared";
+import { SEND_RULES } from "@avalia/shared";
 import { Alert } from "@/components/ui/alert";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireReadyBusiness } from "@/lib/business";

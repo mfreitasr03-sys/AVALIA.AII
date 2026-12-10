@@ -1,5 +1,5 @@
 import "server-only";
-import { SEND_RULES } from "@anota/shared";
+import { SEND_RULES } from "@avalia/shared";
 import { getServerConfig } from "@/lib/env";
 import { businessWindow } from "@/lib/appointments";
 import type { AdminClient } from "@/lib/supabase/admin";

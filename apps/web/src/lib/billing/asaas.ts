@@ -312,7 +312,7 @@ export function createAsaasProvider(config: AsaasConfig): BillingProvider {
         cpfCnpj: data.document,
         email: data.email,
         externalReference: data.externalReference,
-        notificationDisabled: true, // avisos ao cliente são do Anota.Ai, não do Asaas
+        notificationDisabled: true, // avisos ao cliente são do Avalia.AI, não do Asaas
       });
       return toCustomer(dto);
     },

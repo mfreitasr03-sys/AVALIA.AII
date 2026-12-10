@@ -1,5 +1,5 @@
 import { randomInt } from "node:crypto";
-import { OPT_OUT_FOOTER } from "@anota/shared";
+import { OPT_OUT_FOOTER } from "@avalia/shared";
 
 const TOKEN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
 

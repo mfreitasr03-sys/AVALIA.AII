@@ -21,7 +21,7 @@ import "server-only";
 // unconfirmed enquanto não achar. Recusa COMPROVADA (HTTP 400 com erros do Asaas, 401/403) encerra a
 // compra como 'failed', sem resíduo bloqueante: uma compra nova é outra linha, com outra referência.
 
-import { PLANS, type Plan } from "@anota/shared";
+import { PLANS, type Plan } from "@avalia/shared";
 import type { AdminClient } from "@/lib/supabase/admin";
 import type { Database } from "@/types/database";
 import { BillingError, type BillingCharge, type BillingProvider, type PaymentMethod } from "./types";
@@ -262,7 +262,7 @@ async function ensureCharge(admin: AdminClient, lease: Lease, billing: BillingPr
       amountCents: ctx.amountCents,
       method: ctx.method,
       dueDate: ctx.dueDate,
-      description: `Anota.Ai — pacote de ${ctx.credits} créditos (${PLANS[ctx.plan].label})`,
+      description: `Avalia.AI — pacote de ${ctx.credits} créditos (${PLANS[ctx.plan].label})`,
       externalReference: reference,
     });
     validateCharge(ctx, created);

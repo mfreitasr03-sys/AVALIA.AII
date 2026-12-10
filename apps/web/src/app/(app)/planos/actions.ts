@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { PLANS } from "@anota/shared";
+import { PLANS } from "@avalia/shared";
 import { z } from "zod";
 import { requireReadyBusiness } from "@/lib/business";
 import { getBillingProvider } from "@/lib/billing";

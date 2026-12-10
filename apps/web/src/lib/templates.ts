@@ -1,5 +1,5 @@
 import "server-only";
-import type { Segment } from "@anota/shared";
+import type { Segment } from "@avalia/shared";
 import type { createClient } from "@/lib/supabase/server";
 
 type Supabase = ReturnType<typeof createClient>;

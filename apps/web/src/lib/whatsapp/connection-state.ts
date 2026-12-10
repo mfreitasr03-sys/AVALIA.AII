@@ -8,7 +8,7 @@
 //
 // "reconnect" (salvar credenciais ou pedir novo QR) leva qualquer estado de volta a pending_qr.
 
-import type { WhatsappStatus } from "@anota/shared";
+import type { WhatsappStatus } from "@avalia/shared";
 
 export type ConnectionEvent =
   | { type: "reconnect" }

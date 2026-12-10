@@ -39,7 +39,7 @@ export type ChargeFacts = {
   paymentId: string;
   customerId: string;
   subscriptionId: string | null;
-  /** Forma de pagamento da cobrança; "other" para formas que o Anota.Ai não vende (ex.: débito, transferência). */
+  /** Forma de pagamento da cobrança; "other" para formas que o Avalia.AI não vende (ex.: débito, transferência). */
   method: PaymentMethod | "other";
   amountCents: number;
   /** Vencimento atual (YYYY-MM-DD). */
@@ -85,7 +85,7 @@ export type NormalizeResult = { ok: true; event: NormalizedAsaasEvent } | { ok: 
 // Tabelas de eventos
 // ---------------------------------------------------------------------------
 
-/** Eventos conhecidos sem efeito financeiro no Anota.Ai. */
+/** Eventos conhecidos sem efeito financeiro no Avalia.AI. */
 export const IRRELEVANT_ASAAS_EVENTS = new Set([
   "PAYMENT_CREATED",
   "PAYMENT_UPDATED",
@@ -137,7 +137,7 @@ const SUBSCRIPTION_EVENTS: Record<string, SubscriptionAction> = {
   SUBSCRIPTION_DELETED: "deleted",
 };
 
-/** Eventos de Split de assinatura: conhecidos, sem efeito no Anota.Ai (sem split). */
+/** Eventos de Split de assinatura: conhecidos, sem efeito no Avalia.AI (sem split). */
 const SUBSCRIPTION_SPLIT_EVENTS = new Set([
   "SUBSCRIPTION_SPLIT_CREATED",
   "SUBSCRIPTION_SPLIT_UPDATED",
