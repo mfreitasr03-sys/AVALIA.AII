@@ -49,6 +49,18 @@ export async function registerAppointments(
   if (existingError) throw new Error(`customers.select: ${existingError.message}`);
   const byPhone = new Map((existing ?? []).map((c) => [c.phone_e164, c]));
 
+  // 1b. E10 (RN-12): telefones que já pediram para sair não ganham pedido agendado.
+  // Sem esta checagem, a reimportação contava o telefone como "agendado" e a mensagem só
+  // era descartada depois, no worker (skipped_opt_out). O worker continua sendo a
+  // barreira final: um SAIR que chegue depois da criação ainda barra o envio.
+  const { data: optOuts, error: optOutError } = await admin
+    .from("opt_outs")
+    .select("phone_e164")
+    .eq("business_id", business.id)
+    .in("phone_e164", phones);
+  if (optOutError) throw new Error(`opt_outs.select: ${optOutError.message}`);
+  const optedOut = new Set((optOuts ?? []).map((o) => o.phone_e164));
+
   // 2. Novos clientes
   const toInsert = entries
     .filter((e) => !byPhone.has(e.phone))
@@ -122,6 +134,10 @@ export async function registerAppointments(
     if (!customer?.consent_at) {
       skipped += 1;
       return { ...base, status: "skipped_no_consent" as const, failed_reason: "Cliente sem consentimento LGPD registrado." };
+    }
+    if (optedOut.has(entry.phone)) {
+      skipped += 1;
+      return { ...base, status: "skipped_opt_out" as const, failed_reason: "Cliente pediu para não receber mensagens." };
     }
     if (entry.stale) {
       skipped += 1;

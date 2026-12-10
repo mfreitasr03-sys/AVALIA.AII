@@ -58,7 +58,7 @@ O caminho crítico é: cadastro → onboarding de 4 passos → primeiro envio de
 | T06 | Configurações (negócio, Google, WhatsApp, conta) | `/configuracoes` | Logado |
 | T07 | Planos e assinatura | `/planos` | Logado |
 | T08 | Redirecionamento do link de avaliação | `/r/[token]` | Público |
-| T09 | Descadastro do cliente final | `/sair/[token]` | Público |
+| T09 | Descadastro do cliente final | Resposta SAIR no WhatsApp | Cliente final |
 
 Navegação no celular: barra inferior com Painel, Clientes, botão central "+" (novo atendimento), Mensagem e Mais (Configurações, Planos, Sair).
 
@@ -178,10 +178,11 @@ Regras de acesso: sem sessão → `/login?next=...`; onboarding pendente → qua
 - Sem tela visível: registra o clique (RN-10) e redireciona com HTTP 302 para o `review_url` do negócio em menos de 300 ms.
 - Token inválido: página simples "Link expirado".
 
-### T09 — Descadastro (`/sair/[token]`)
+### T09 — Descadastro (resposta SAIR no WhatsApp)
 
-- "Você não receberá mais mensagens de {nome_negocio}." + botão "Confirmar".
+- O cliente final responde "SAIR", "PARAR" ou "STOP" (sem diferenciar maiúsculas e acentos) à mensagem do negócio.
 - Cria `opt_outs` para aquele telefone naquele negócio e cancela envios agendados (RN-12).
+- Não há página nem link de descadastro: por decisão de produto (E10), o opt-out é só pela resposta no WhatsApp — a rota `/sair/[token]` não será construída.
 
 ## 4. Regras de negócio transversais
 
@@ -227,7 +228,7 @@ Regras de acesso: sem sessão → `/login?next=...`; onboarding pendente → qua
 ### 4.4 LGPD
 
 - **RN-17 — Consentimento:** só dispara para cliente com `consent_at` preenchido. Origem registrada: `manual` (checkbox), `csv_declaration` (declaração na importação) ou `test` (o próprio dono).
-- **RN-12 — Descadastro e exclusão:** resposta "SAIR", "PARAR" ou "STOP" (sem diferenciar maiúsculas e acentos) no WhatsApp, ou confirmação em `/sair/[token]`, cria `opt_outs` para o telefone naquele negócio; envios futuros ficam `skipped_opt_out`. "Excluir dados do cliente" apaga nome e telefone do cliente e todos os atendimentos e mensagens ligados a ele; o telefone continua em `opt_outs` se já estava lá.
+- **RN-12 — Descadastro e exclusão:** resposta "SAIR", "PARAR" ou "STOP" (sem diferenciar maiúsculas e acentos) no WhatsApp cria `opt_outs` para o telefone naquele negócio; envios futuros ficam `skipped_opt_out`. "Excluir dados do cliente" apaga nome e telefone do cliente e todos os atendimentos e mensagens ligados a ele; o telefone continua em `opt_outs` se já estava lá.
 - O negócio é o **controlador** dos dados dos clientes dele; o Anota.Ai é o **operador**. Os Termos de Uso trazem a cláusula de tratamento de dados.
 - Dados do cliente final: só nome, WhatsApp, data do atendimento e consentimento. Nada de CPF, e-mail ou dados de saúde.
 - Conteúdo das mensagens não é armazenado; só status, datas e template usado.

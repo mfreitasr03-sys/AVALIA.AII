@@ -39,7 +39,6 @@ src/
 │   │   ├── configuracoes/  # negócio, Google, WhatsApp, mensagem
 │   │   └── planos/
 │   ├── r/[token]/       # redirecionamento do link de avaliação (público)
-│   ├── sair/[token]/    # descadastro do cliente final (público)
 │   └── api/             # route handlers (inclui webhooks)
 ├── components/
 │   ├── ui/              # shadcn/ui

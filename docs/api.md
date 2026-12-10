@@ -97,13 +97,11 @@ Em `src/app/(app)/clientes/actions.ts`:
 
 ## Rotas públicas
 
-`/r/[token]` está implementada (route handler). `/sair/[token]` ainda não: o descadastro hoje é pela resposta SAIR.
+`/r/[token]` está implementada (route handler). Não há rota de descadastro: por decisão de produto (E10), o opt-out é só pela resposta SAIR no WhatsApp — `/sair/[token]` não será construída.
 
 | Método | Rota | O que faz | Regras |
 | --- | --- | --- | --- |
 | GET | `/r/[token]` | Registra clique e redireciona (302) para o `review_url` | RN-10 |
-| GET | `/sair/[token]` | Página de descadastro | |
-| POST | `/sair/[token]` | Confirma o descadastro | RN-12 |
 
 ## Webhooks
 

@@ -92,7 +92,6 @@ T3a, T7; adiados: T9, T4c (ver `docs/asaas-sandbox-homologation.md`, seções 3�
 
 - Forma de pagamento recorrente (depende do sandbox; cartão bloqueado para troca de valor até validar a tokenização).
 - Telas de planos e de troca de plano.
-- Página `/sair/[token]` (depende de ajuste no texto do rodapé).
 - Pontos em aberto de `docs/spec.md` §7: domínio do link curto, modelo de conta da Z-API e custo, revisão jurídica dos Termos.
 
 ### Critérios para considerar o MVP operacionalmente concluído
