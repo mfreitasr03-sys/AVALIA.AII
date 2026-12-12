@@ -9,7 +9,7 @@ O Avalia.AI envia, pelo WhatsApp do próprio estabelecimento, um pedido de avali
 ## Estrutura
 
 ```
-avalia.aii/
+Avalia.AI/
 ├── CLAUDE.md                  # instruções para o Claude Code
 ├── README.md
 ├── .env.example               # variáveis de ambiente
@@ -17,6 +17,8 @@ avalia.aii/
 │   ├── spec.md                # especificação funcional (fonte de verdade)
 │   ├── data-model.md          # modelo de dados
 │   ├── api.md                 # endpoints, webhooks e jobs
+│   ├── billing.md             # cobrança e assinaturas (Asaas)
+│   ├── asaas-sandbox-homologation.md  # homologação Asaas sandbox
 │   └── templates-whatsapp.md  # textos dos templates
 ├── apps/
 │   └── web/                   # Next.js 14 (frontend + PWA + route handlers)
@@ -27,6 +29,17 @@ avalia.aii/
 ```
 
 O backend do MVP é o próprio Next.js (route handlers) + Supabase (Auth, Postgres, Edge Functions e pg_cron). Não há um serviço `apps/api` separado.
+
+## Documentação
+
+- [Especificação funcional](docs/spec.md) — fonte de verdade do produto
+- [Templates de WhatsApp](docs/templates-whatsapp.md) — textos dos templates de mensagem
+- [Modelo de dados](docs/data-model.md) — schema, entidades e relacionamentos
+- [API](docs/api.md) — endpoints, webhooks e jobs
+- [Cobrança](docs/billing.md) — assinaturas e cobrança via Asaas
+- [Homologação Asaas sandbox](docs/asaas-sandbox-homologation.md) — validação do ciclo de pagamentos
+
+Índice completo: [docs/README.md](docs/README.md).
 
 ## Como rodar (após o scaffold do `apps/web`)
 
@@ -41,7 +54,9 @@ pnpm dev
 
 Next.js 14 · TypeScript · Tailwind · shadcn/ui · Supabase · WhatsApp oficial (Meta) · Asaas (cobrança, em `lib/billing`) · Google Places API · Vercel
 
-## Estado atual (2026-12-11)
+## Status
+
+**Atualizado em 2026-12-11.**
 
 **No ar em produção, em fase de POC com cliente.**
 
