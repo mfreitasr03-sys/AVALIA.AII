@@ -213,7 +213,7 @@ export type Database = {
         Row: {
           id: string;
           business_id: string;
-          provider: "zapi" | "meta_cloud";
+          provider: "zapi" | "meta_cloud" | "evolution";
           instance_id: string;
           instance_token_secret_id: string | null;
           phone_e164: string | null;
