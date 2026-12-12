@@ -1,0 +1,11 @@
+-- Avalia.AI — E12v.1 (1/2): valor 'evolution' no enum de provedor WhatsApp
+--
+-- Migration só-de-enum, isolada de propósito: um valor novo de enum não pode
+-- ser usado na mesma transação em que foi criado (scripts/test-db.sh aplica
+-- cada arquivo em transação única, psql -1; mesmo padrão de
+-- 20261207000000_paused_quota.sql). Nenhum outro comando neste arquivo.
+--
+-- Sem mudança de comportamento: nenhum código grava provider='evolution'
+-- ainda (default continua 'zapi'; a troca é da fatia de corte, E12v.8) e os
+-- valores 'zapi'/'meta_cloud' permanecem.
+alter type wa_provider_t add value if not exists 'evolution';

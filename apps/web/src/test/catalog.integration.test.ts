@@ -35,8 +35,18 @@ describeIfDb("catálogo: banco x @avalia/shared", () => {
   });
 
   it("o banco não oferece plano vendável fora do catálogo", async () => {
+    // OFFSET 0 é cerca de otimização: sem ela, conforme o plano escolhido
+    // (estatísticas/autovacuum), o cast ::plan_t pode ser avaliado sobre
+    // enumlabels de OUTROS enums (ex.: 'salao' de segment_t) antes do filtro
+    // typname = 'plan_t', e a consulta falha de forma intermitente.
     const { rows } = await pool.query(
-      "select e.enumlabel as plan from pg_enum e join pg_type t on t.oid = e.enumtypid where t.typname = 'plan_t' and exists (select 1 from plan_offer(e.enumlabel::plan_t))",
+      `select plan from (
+         select e.enumlabel as plan
+           from pg_enum e join pg_type t on t.oid = e.enumtypid
+          where t.typname = 'plan_t'
+          offset 0
+       ) labels
+       where exists (select 1 from plan_offer(labels.plan::plan_t))`,
     );
     expect(rows.map((r: { plan: string }) => r.plan).sort()).toEqual(Object.keys(PLANS).sort());
   });

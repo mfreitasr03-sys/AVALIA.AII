@@ -180,10 +180,11 @@ select pg_temp.check('claim por id: anterior concluído libera o posterior',
 select pg_temp.check('claim por id: concluído não é reservado', not exists (select 1 from claim_billing_event('asaas_c3d', 'r_old')));
 
 -- ---------------------------------------------------------------- esgotado e requeue_billing_event
+-- E12v.1: requeue só vale para provider='asaas'; o esgotado de teste é Asaas.
 insert into webhook_events (provider, external_id, event_type, payload, attempts, error)
-values ('asaas_c3d', 'r_exh', 'PAYMENT_RECEIVED', '{"payment_id":"pay_r3"}', billing_event_max_attempts(), 'assinatura sem vínculo');
-select pg_temp.check('esgotado: claim em lote não pega', not exists (select 1 from claim_billing_events(100, 'asaas_c3d') where external_id = 'r_exh'));
-select pg_temp.check('esgotado: claim por id não pega', not exists (select 1 from claim_billing_event('asaas_c3d', 'r_exh')));
+values ('asaas', 'r_exh', 'PAYMENT_RECEIVED', '{"payment_id":"pay_r3"}', billing_event_max_attempts(), 'assinatura sem vínculo');
+select pg_temp.check('esgotado: claim em lote não pega', not exists (select 1 from claim_billing_events(100) where external_id = 'r_exh'));
+select pg_temp.check('esgotado: claim por id não pega', not exists (select 1 from claim_billing_event('asaas', 'r_exh')));
 select pg_temp.check('requeue: evento não esgotado → false',
   not requeue_billing_event((select id from webhook_events where external_id = 'r_new')));
 select pg_temp.check('requeue: evento concluído → false',
@@ -192,7 +193,7 @@ select pg_temp.check('requeue: esgotado → true', requeue_billing_event((select
 select pg_temp.check('requeue: zera tentativas e erro, sem concluir nem alterar resultado',
   (select attempts = 0 and error is null and processed_at is null and result is null and lock_token is null
      from webhook_events where external_id = 'r_exh'));
-select pg_temp.check('requeue: volta a ser reservado', (select array_agg(external_id) from claim_billing_event('asaas_c3d', 'r_exh')) = array['r_exh']);
+select pg_temp.check('requeue: volta a ser reservado', (select array_agg(external_id) from claim_billing_event('asaas', 'r_exh')) = array['r_exh']);
 update webhook_events set attempts = billing_event_max_attempts() where external_id = 'r_exh';
 select pg_temp.check('requeue: esgotado mas com reserva vigente → false',
   not requeue_billing_event((select id from webhook_events where external_id = 'r_exh')));
@@ -206,4 +207,47 @@ reset role;
 set role anon;
 select pg_temp.expect_error('anon reserva evento por id', $q$select * from claim_billing_event('asaas', 'x')$q$, '42501');
 select pg_temp.expect_error('anon reabre evento', 'select requeue_billing_event(1)', '42501');
+reset role;
+
+-- ================================================================ E12v.1: enum evolution + filtro billing provider='asaas'
+-- Evento de WhatsApp (evolution/zapi/meta_cloud), mesmo esgotado, com erro ou
+-- em conciliação, nunca entra na view/fila de billing nem é reenfileirado
+-- como billing; evento Asaas continua entrando (spec E12v §5.2 item 2).
+set role service_role;
+select pg_temp.check('enum wa_provider_t tem evolution (e mantém zapi/meta_cloud)',
+  'evolution'::wa_provider_t::text = 'evolution'
+  and 'zapi'::wa_provider_t::text = 'zapi'
+  and 'meta_cloud'::wa_provider_t::text = 'meta_cloud');
+insert into webhook_events (provider, external_id, event_type, payload, attempts, error) values
+  ('evolution',  'evo_esgotado',  'messages.upsert', '{}', billing_event_max_attempts(), 'falha whatsapp'),
+  ('zapi',       'zapi_esgotado', 'ReceivedCallback', '{}', billing_event_max_attempts(), 'falha whatsapp'),
+  ('meta_cloud', 'meta_esgotado', 'messages', '{}', billing_event_max_attempts(), 'falha whatsapp'),
+  ('asaas',      'evt_e12v_esgotado', 'PAYMENT_RECEIVED', '{"payment_id":"pay_e12v"}', billing_event_max_attempts(), 'assinatura sem vínculo');
+insert into webhook_events (provider, external_id, event_type, payload) values
+  ('evolution', 'evo_pendente', 'messages.upsert', '{}');
+insert into webhook_events (provider, external_id, event_type, payload, processed_at, result, reconcile_reason) values
+  ('evolution', 'evo_conciliacao', 'messages.upsert', '{}', now(), 'reconcile_sem_vinculo', 'reconcile_sem_vinculo');
+select pg_temp.check('view: evolution/zapi/meta_cloud esgotados e evolution em conciliação ficam fora',
+  not exists (select 1 from billing_events_attention
+               where external_id in ('evo_esgotado', 'zapi_esgotado', 'meta_esgotado', 'evo_conciliacao', 'evo_pendente')));
+select pg_temp.check('view: asaas esgotado continua dentro (exhausted)',
+  exists (select 1 from billing_events_attention where external_id = 'evt_e12v_esgotado' and attention = 'exhausted'));
+select pg_temp.check('requeue: evolution/zapi/meta_cloud esgotados → false, tentativas intactas',
+  not requeue_billing_event((select id from webhook_events where external_id = 'evo_esgotado'))
+  and not requeue_billing_event((select id from webhook_events where external_id = 'zapi_esgotado'))
+  and not requeue_billing_event((select id from webhook_events where external_id = 'meta_esgotado'))
+  and (select count(*) from webhook_events
+        where external_id in ('evo_esgotado', 'zapi_esgotado', 'meta_esgotado')
+          and attempts = billing_event_max_attempts() and error is not null) = 3);
+select pg_temp.check('requeue: asaas esgotado continua → true',
+  requeue_billing_event((select id from webhook_events where external_id = 'evt_e12v_esgotado')));
+select pg_temp.check('requeue: asaas reaberto sai da view',
+  not exists (select 1 from billing_events_attention where external_id = 'evt_e12v_esgotado'));
+select pg_temp.check('claim da fila de billing reserva o asaas reaberto e nenhum outro provedor',
+  (with claimed as (select * from claim_billing_events(100))
+   select exists (select 1 from claimed where external_id = 'evt_e12v_esgotado')
+      and not exists (select 1 from claimed where provider <> 'asaas')));
+select pg_temp.check('evolution pendente não foi reservado nem gastou tentativa',
+  (select attempts = 0 and locked_until is null and lock_token is null
+     from webhook_events where external_id = 'evo_pendente'));
 reset role;
