@@ -151,6 +151,50 @@ if [ -f "$ROOT/supabase/tests/uncertain.sql" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# E12v.2 (Evolution, validação): schema/RPCs, canonização, coorte, compensação
+# ---------------------------------------------------------------------------
+if [ -f "$ROOT/supabase/tests/e12v2.sql" ]; then
+  echo "== E12v.2 evolution schema/RPCs"
+  $PSQL -f "$ROOT/supabase/tests/e12v2.sql"
+fi
+
+
+# ---------------------------------------------------------------------------
+# Corrida E12v.2: dois disparos simultâneos do mesmo negócio (try_begin_send)
+# Só um despacha; o outro recebe pacing — ritmo imposto no banco (§4.8).
+# ---------------------------------------------------------------------------
+echo "== corrida no despacho (try_begin_send)"
+$PSQL <<'SQL' >/dev/null
+insert into auth.users values ('00000000-0000-0000-0000-0000000000c9', '{"business_name":"Corrida Despacho"}');
+select enable_whatsapp_cohort(id, null, 'teste-corrida') from businesses where name = 'Corrida Despacho';
+insert into whatsapp_connections (business_id, provider, instance_id, status, generation)
+  select id, 'evolution', 'aval_' || repeat('9', 32), 'connected', 1
+    from businesses where name = 'Corrida Despacho';
+insert into customers (business_id, name, phone_e164, consent_at, consent_source)
+  select id, 'Cliente ' || n, '+552199999440' || n, now(), 'manual'
+    from businesses, generate_series(1, 2) as n where name = 'Corrida Despacho';
+insert into appointments (business_id, customer_id, served_at)
+  select c.business_id, c.id, now() - interval '3 hours'
+    from customers c join businesses b on b.id = c.business_id where b.name = 'Corrida Despacho';
+insert into messages (business_id, appointment_id, customer_id, scheduled_for, token)
+  select a.business_id, a.id, a.customer_id, now(), 'DSPRACE' || row_number() over ()
+    from appointments a join businesses b on b.id = a.business_id where b.name = 'Corrida Despacho';
+select claim_message(m.id, m.business_id) from messages m
+  join businesses b on b.id = m.business_id where b.name = 'Corrida Despacho';
+SQL
+DSP1=$($PSQL -c "select id from messages where token = 'DSPRACE1'")
+DSP2=$($PSQL -c "select id from messages where token = 'DSPRACE2'")
+$PSQL -c "begin; select result from try_begin_send('$DSP1', 1, 'aval_$(printf '9%.0s' {1..32})', 1); select pg_sleep(2); commit;" > "$DATA/dsp1.out" &
+DSP_PID=$!
+sleep 0.7
+DSP_R2=$($PSQL -c "select result from try_begin_send('$DSP2', 1, 'aval_$(printf '9%.0s' {1..32})', 1)")
+wait $DSP_PID
+DSP_R1=$(head -1 "$DATA/dsp1.out")
+echo "despacho simultâneo: $DSP_R1 / $DSP_R2"
+if [ "$DSP_R1" != "ok" ] || [ "$DSP_R2" != "pacing" ]; then echo "FALHA: ritmo furado entre disparos simultâneos"; exit 1; fi
+echo "OK: só um despacho simultâneo por negócio"
+
+# ---------------------------------------------------------------------------
 # Corrida: claim_due_messages x claim_message ("Disparar agora") na mesma mensagem
 # ---------------------------------------------------------------------------
 echo "== corrida na reserva"

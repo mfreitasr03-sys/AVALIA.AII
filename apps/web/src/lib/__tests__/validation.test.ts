@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   businessStepSchema,
+  canonicalPhoneBR,
   googleStepSchema,
   normalizePhoneBR,
   parseGoogleReviewLink,
@@ -21,6 +22,58 @@ describe("normalizePhoneBR (telefones em E.164)", () => {
 
   it.each(["123", "abc", "(00) 99999-1234", ""])("recusa %j", (input) => {
     expect(normalizePhoneBR(input)).toBeNull();
+  });
+});
+
+// Mesmos vetores da função SQL canonical_phone_br (supabase/tests/e12v2.sql):
+// app e banco precisam casar o mesmo telefone na mesma forma canônica.
+describe("canonicalPhoneBR (identidade do telefone, E12v §4.6)", () => {
+  it.each([
+    // com o 9, já canônico
+    ["+5521999991234", "+5521999991234"],
+    ["5521999991234", "+5521999991234"],
+    ["005521999991234", "+5521999991234"],
+    ["(21) 99999-1234", "+5521999991234"],
+    ["21 99999 1234", "+5521999991234"],
+    // celular antigo sem o 9 ganha o dígito
+    ["+552188881234", "+5521988881234"],
+    ["552188881234", "+5521988881234"],
+    ["00552188881234", "+5521988881234"],
+    ["(21) 8888-1234", "+5521988881234"],
+    ["21 7777 1234", "+5521977771234"],
+    ["+551166661234", "+5511966661234"],
+    // fixo nunca ganha o 9
+    ["+552134567890", "+552134567890"],
+    ["(11) 3456-7890", "+551134567890"],
+    ["21 2345 6789", "+552123456789"],
+    // DDD 55 local sem código do país
+    ["55999991234", "+5555999991234"],
+    // estrangeiro intocado
+    ["+14155551234", "+14155551234"],
+    ["14155551234", "+14155551234"],
+    ["+351912345678", "+351912345678"],
+    ["00442079460958", "+442079460958"],
+  ])("%s → %s", (input, expected) => {
+    expect(canonicalPhoneBR(input)).toBe(expected);
+  });
+
+  it.each([
+    "",
+    "abc",
+    "123",
+    "+5500999991234", // DDD inválido
+    "+5520999991234", // DDD terminando em 0
+    "+552112345678", // assinante de 8 dígitos começando com 1
+    "+5521812345678", // assinante de 9 dígitos sem começar com 9
+    "+55219999912", // declarou Brasil, comprimento não fecha
+    "+012345678",
+  ])("recusa %j", (input) => {
+    expect(canonicalPhoneBR(input)).toBeNull();
+  });
+
+  it("normalizePhoneBR devolve a forma canônica do celular antigo", () => {
+    expect(normalizePhoneBR("(21) 8888-1234")).toBe("+5521988881234");
+    expect(normalizePhoneBR("(21) 3456-7890")).toBe("+552134567890");
   });
 });
 

@@ -1,17 +1,24 @@
 import { z } from "zod";
 import { parsePhoneNumberFromString } from "libphonenumber-js";
-import { TEMPLATE_MAX_LENGTH } from "@avalia/shared";
+import { canonicalPhoneBR, TEMPLATE_MAX_LENGTH } from "@avalia/shared";
 import { ONBOARDING_SEGMENTS } from "@/lib/onboarding";
 
 // ---------------------------------------------------------------------------
 // Telefone
 // ---------------------------------------------------------------------------
 
-/** Normaliza um telefone brasileiro para E.164 (+5521999999999). Devolve null se for inválido. */
+export { canonicalPhoneBR };
+
+/**
+ * Normaliza um telefone brasileiro para E.164 canônico (+5521999999999):
+ * celular digitado no formato antigo de 8 dígitos ganha o 9º dígito, para o
+ * cadastro casar com o SAIR venha ele com ou sem o 9 (E12v §4.6).
+ * Devolve null se for inválido.
+ */
 export function normalizePhoneBR(input: string): string | null {
   const phone = parsePhoneNumberFromString(input.trim(), "BR");
   if (!phone || !phone.isValid()) return null;
-  return phone.number;
+  return canonicalPhoneBR(phone.number);
 }
 
 const phoneField = z

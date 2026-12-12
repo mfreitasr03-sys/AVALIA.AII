@@ -7,6 +7,7 @@ import { applyConnectionEvent, getConnection, zapiClientFor } from "@/lib/whatsa
 import { ZapiError } from "@/lib/whatsapp/zapi";
 import type { Database, MessageRow } from "@/types/database";
 import { afterSendFailure, decideMessage, QUOTA_REASON, type Decision } from "./decide";
+import { isOptedOut } from "./opt-out";
 import { buildShortLink, renderMessage, toZapiPhone } from "./render";
 import { startOfLocalDay } from "./schedule";
 
@@ -45,11 +46,20 @@ export async function processClaimedMessage(
 
 async function process(admin: AdminClient, message: MessageRow, now: Date, manual: boolean): Promise<ProcessOutcome> {
   const businessId = message.business_id;
+  // E12v.2: mensagem de teste (RN-04) pode não ter cliente/atendimento; o
+  // caminho de teste é da fatia do worker (E12v.5). Até lá, não despacha.
+  if (!message.appointment_id || !message.customer_id) {
+    const reason = "Envio de teste ainda não disponível nesta versão.";
+    await update(admin, message.id, { status: "waiting_connection", failed_reason: reason });
+    return { messageId: message.id, result: "skipped", detail: reason };
+  }
+  const appointmentId = message.appointment_id;
+  const customerId = message.customer_id;
 
   const [business, appointment, customer, subscription, connection, template] = await Promise.all([
     one(admin.from("businesses").select("*").eq("id", businessId).single()),
-    one(admin.from("appointments").select("served_at").eq("id", message.appointment_id).single()),
-    one(admin.from("customers").select("name, phone_e164, consent_at").eq("id", message.customer_id).single()),
+    one(admin.from("appointments").select("served_at").eq("id", appointmentId).single()),
+    one(admin.from("customers").select("name, phone_e164, consent_at").eq("id", customerId).single()),
     admin.from("subscriptions").select("status, trial_ends_at").eq("business_id", businessId).maybeSingle().then((r) => r.data),
     getConnection(admin, businessId),
     loadTemplate(admin, businessId, message.template_id),
@@ -67,18 +77,16 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
 
   const window = businessWindow(business);
   const duplicateSince = new Date(now.getTime() - SEND_RULES.duplicateWindowDays * DAY_MS).toISOString();
-  const [optOut, recent, recentUncertain, sentThisMonth, sentToday, availableCredits, packCredits] = await Promise.all([
-    admin
-      .from("opt_outs")
-      .select("id")
-      .eq("business_id", businessId)
-      .eq("phone_e164", customer.phone_e164)
-      .maybeSingle()
-      .then((r) => r.data),
+  const [optedOut, recent, recentUncertain, sentThisMonth, sentToday, availableCredits, packCredits] = await Promise.all([
+    // E12v §4.6: casamento do SAIR na forma canônica (cliente legado sem o 9
+    // casa com opt-out gravado com o 9, e vice-versa), em consulta dirigida
+    // às formas do telefone — buscar todos os opt-outs do negócio truncaria
+    // no teto de linhas do PostgREST e deixaria SAIR passar (ALTO-1).
+    isOptedOut(admin, businessId, customer.phone_e164),
     admin
       .from("messages")
       .select("id")
-      .eq("customer_id", message.customer_id)
+      .eq("customer_id", customerId)
       .eq("status", "sent")
       .neq("id", message.id)
       .gte("sent_at", duplicateSince)
@@ -88,7 +96,7 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
     admin
       .from("messages")
       .select("id")
-      .eq("customer_id", message.customer_id)
+      .eq("customer_id", customerId)
       .eq("status", "send_uncertain")
       .neq("id", message.id)
       .gte("claimed_at", duplicateSince)
@@ -126,7 +134,7 @@ async function process(admin: AdminClient, message: MessageRow, now: Date, manua
     now,
     dueAt: new Date(new Date(appointment.served_at).getTime() + business.delay_minutes * 60_000),
     hasConsent: customer.consent_at !== null,
-    optedOut: optOut !== null,
+    optedOut,
     sentRecentlyToSamePhone: recent.length > 0 || recentUncertain.length > 0,
     subscriptionStatus: subscription?.status ?? null,
     trialEndsAt: subscription?.trial_ends_at ? new Date(subscription.trial_ends_at) : null,
