@@ -114,7 +114,7 @@ export default async function ClientsPage() {
                     </div>
                     <RowActions
                       messageId={row.id}
-                      customerId={row.customer_id}
+                      customerId={row.customer_id ?? ""}
                       customerName={customer?.name ?? "este cliente"}
                       canSend={MANUAL_SEND_STATUSES.includes(row.status)}
                       canCancel={CANCELABLE_STATUSES.includes(row.status)}

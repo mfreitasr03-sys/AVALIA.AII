@@ -223,8 +223,21 @@ export type Database = {
           last_error: string | null;
           webhooks_registered_at: Timestamp | null;
           created_at: Timestamp;
+          connected_at: Timestamp | null;
+          first_connected_at: Timestamp | null;
+          last_synced_at: Timestamp | null;
+          last_dispatch_at: Timestamp | null;
+          next_allowed_send_at: Timestamp | null;
+          generation: number;
+          dispatch_day: string | null;
+          dispatch_count: number;
+          test_dispatch_day: string | null;
+          test_dispatch_count: number;
+          webhook_key_version: number;
+          risk_accepted_at: Timestamp | null;
+          risk_terms_version: string | null;
         };
-        Insert: never; // só pela função connect_whatsapp
+        Insert: never; // só por connect_whatsapp / begin_whatsapp_connect
         // Escrita só pelo servidor (service role).
         Update: Partial<
           Pick<
@@ -243,6 +256,7 @@ export type Database = {
           consent_at: Timestamp | null;
           consent_source: ConsentSource | null;
           created_at: Timestamp;
+          whatsapp_jid: string | null;
         };
         Insert: {
           id?: string;
@@ -251,6 +265,7 @@ export type Database = {
           phone_e164: string;
           consent_at?: Timestamp | null;
           consent_source?: ConsentSource | null;
+          whatsapp_jid?: string | null;
         };
         Update: { name?: string; consent_at?: Timestamp | null; consent_source?: ConsentSource | null };
         Relationships: [];
@@ -282,8 +297,8 @@ export type Database = {
         Row: {
           id: string;
           business_id: string;
-          appointment_id: string;
-          customer_id: string;
+          appointment_id: string | null; // nulo só em mensagem de teste (RN-04)
+          customer_id: string | null; // nulo só em mensagem de teste (RN-04)
           template_id: string | null;
           status: MessageStatus;
           scheduled_for: Timestamp;
@@ -301,13 +316,17 @@ export type Database = {
           is_test: boolean;
           claimed_at: Timestamp | null;
           created_at: Timestamp;
+          dispatch_attempt: number;
+          send_dispatched_at: Timestamp | null;
+          dispatched_attempt: number | null;
+          provider_error_code: string | null;
         };
         // Escrita só pelo servidor (service role); o navegador só lê.
         Insert: {
           id?: string;
           business_id: string;
-          appointment_id: string;
-          customer_id: string;
+          appointment_id?: string | null;
+          customer_id?: string | null;
           template_id?: string | null;
           status?: MessageStatus;
           scheduled_for: Timestamp;
@@ -330,6 +349,7 @@ export type Database = {
             | "read_at"
             | "reviewed_marked_at"
             | "claimed_at"
+            | "provider_error_code"
           >
         >;
         Relationships: [
@@ -507,9 +527,93 @@ export type Database = {
           locked_until: Timestamp | null;
           /** Token da reserva vigente (fencing): exigido para concluir ou registrar falha. */
           lock_token: string | null;
+          /** Falha pós-aceite aguardando corroboração até este instante (E12v §4.6). */
+          corroborate_after: Timestamp | null;
         };
         Insert: { provider: string; external_id: string; event_type: string; payload: unknown };
         Update: { processed_at?: Timestamp | null; error?: string | null };
+        Relationships: [];
+      };
+      whatsapp_instance_revocations: {
+        Row: {
+          id: string;
+          instance_name: string;
+          business_id: string | null;
+          token_secret_id: string | null;
+          reason: "owner_disconnect" | "account_deleted" | "cohort_removed" | "replaced" | "orphan";
+          status: "pending" | "confirmed";
+          attempts: number;
+          next_attempt_at: Timestamp;
+          locked_until: Timestamp | null;
+          lock_token: string | null;
+          last_error: string | null;
+          created_at: Timestamp;
+          confirmed_at: Timestamp | null;
+        };
+        Insert: never; // só pelas RPCs de desconexão/purga
+        Update: never;
+        Relationships: [];
+      };
+      whatsapp_cohort: {
+        Row: { business_id: string; enabled_at: Timestamp; enabled_by: string | null; note: string | null };
+        Insert: never; // só por enable_whatsapp_cohort (service_role)
+        Update: never;
+        Relationships: [];
+      };
+      whatsapp_cohort_config: {
+        Row: { id: boolean; max_cohort: number; updated_at: Timestamp; updated_by: string | null };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      whatsapp_lid_map: {
+        Row: {
+          business_id: string;
+          lid: string;
+          phone_e164: string;
+          source: string;
+          last_seen_at: Timestamp;
+          conflict_phone_e164: string | null;
+          conflict_at: Timestamp | null;
+        };
+        Insert: never; // só por learn_whatsapp_lid
+        Update: never;
+        Relationships: [];
+      };
+      whatsapp_unresolved_opt_outs: {
+        Row: {
+          id: number;
+          business_id: string;
+          lid: string;
+          instance_name: string | null;
+          occurrences: number;
+          first_seen_at: Timestamp;
+          last_seen_at: Timestamp;
+          resolved_at: Timestamp | null;
+          resolved_phone_e164: string | null;
+        };
+        Insert: never; // só por record_unresolved_opt_out
+        Update: never;
+        Relationships: [];
+      };
+      whatsapp_operational_counters: {
+        Row: { id: boolean; unresolved_opt_out_total: number; updated_at: Timestamp };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      credit_compensations: {
+        Row: {
+          id: string;
+          business_id: string;
+          message_id: string | null;
+          origin_grant_id: string;
+          compensation_grant_id: string;
+          reason: string | null;
+          created_at: Timestamp;
+        };
+        Insert: never; // só por release_or_compensate
+        Update: never;
         Relationships: [];
       };
     };
@@ -528,6 +632,19 @@ export type Database = {
           attempts: number;
           created_at: string;
           processed_at: string | null;
+        };
+        Relationships: [];
+      };
+      whatsapp_operational_metrics: {
+        Row: {
+          cohort_enabled: number;
+          cohort_cap: number;
+          revocations_pending: number;
+          revocations_pending_over_24h: number;
+          unresolved_opt_outs_open: number;
+          unresolved_opt_outs_total: number;
+          pending_corroboration: number;
+          lid_map_conflicts: number;
         };
         Relationships: [];
       };
@@ -552,7 +669,10 @@ export type Database = {
         Args: { p_message_id: string };
         Returns: "reserved" | "already_reserved" | "test" | "ineligible" | "no_credit";
       };
-      release_credit: { Args: { p_message_id: string }; Returns: "released" | "lost" | "none" };
+      release_credit: {
+        Args: { p_message_id: string };
+        Returns: "released" | "compensated" | "released_and_compensated" | "lost" | "none" | "refused_sent";
+      };
       claim_billing_events: {
         Args: { p_limit?: number; p_provider?: string; p_lease_seconds?: number };
         Returns: Database["public"]["Tables"]["webhook_events"]["Row"][];
@@ -762,6 +882,118 @@ export type Database = {
       register_opt_out: {
         Args: { p_business_id: string; p_phone_e164: string; p_source: "whatsapp_reply" | "link" | "owner" };
         Returns: number;
+      };
+      canonical_phone_br: { Args: { p_phone: string }; Returns: string | null };
+      release_or_compensate: {
+        Args: { p_message_id: string; p_reason?: string | null; p_compensation_days?: number; p_compensate?: boolean };
+        Returns: "released" | "compensated" | "released_and_compensated" | "lost" | "none" | "refused_sent";
+      };
+      fail_sent_message_and_release: {
+        Args: {
+          p_business_id: string;
+          p_provider_message_id: string;
+          p_reason_code: string;
+          p_compensation_days?: number;
+          p_compensate?: boolean;
+        };
+        Returns: "released" | "compensated" | "lost" | "none" | "already_failed" | "not_found";
+      };
+      available_pack_and_compensation_credits: { Args: { p_business_id: string }; Returns: number };
+      try_begin_send: {
+        Args: {
+          p_message_id: string;
+          p_dispatch_attempt: number;
+          p_expected_instance_id: string;
+          p_expected_generation: number;
+          p_daily_cap?: number;
+          p_test_daily_cap?: number;
+          p_pacing_seconds?: number;
+          p_pacing_jitter_max_seconds?: number;
+        };
+        Returns: {
+          result:
+            | "ok" | "pacing" | "daily_cap" | "test_daily_cap" | "opted_out"
+            | "not_connected" | "stale_connection" | "cohort_blocked"
+            | "account_deleted" | "stale_attempt" | "not_found";
+          retry_at: Timestamp | null;
+        }[];
+      };
+      begin_whatsapp_connect: {
+        Args: {
+          p_business_id: string;
+          p_candidate_instance: string;
+          p_candidate_secret_id: string;
+          p_risk_terms_version?: string | null;
+        };
+        Returns: {
+          result:
+            | "ok_created" | "ok_existing" | "existing_other_provider" | "cohort_blocked"
+            | "account_deleted" | "unknown_business" | "candidate_revoked"
+            | "candidate_taken" | "risk_acceptance_required";
+          instance_id: string | null;
+          generation: number | null;
+          connection_status: WhatsappStatus | null;
+        }[];
+      };
+      disconnect_whatsapp: {
+        Args: { p_business_id: string; p_reason?: string };
+        Returns: "disconnected" | "already_disconnected" | "not_found";
+      };
+      apply_whatsapp_connection_event: {
+        Args: {
+          p_instance_name: string;
+          p_generation: number;
+          p_status: WhatsappStatus;
+          p_phone_e164?: string | null;
+          p_error?: string | null;
+          p_event_at?: Timestamp | null;
+        };
+        Returns: "applied" | "revoked_instance" | "unknown_instance" | "stale_generation" | "stale_event" | "invalid_phone";
+      };
+      enable_whatsapp_cohort: {
+        Args: { p_business_id: string; p_max_cohort?: number | null; p_enabled_by?: string | null; p_note?: string | null };
+        Returns: "enabled" | "already_enabled" | "cohort_full" | "unknown_business" | "account_deleted";
+      };
+      set_whatsapp_cohort_cap: { Args: { p_max_cohort: number; p_updated_by?: string | null }; Returns: number };
+      disable_whatsapp_cohort: {
+        Args: { p_business_id: string };
+        Returns: "disabled" | "not_in_cohort" | "unknown_business";
+      };
+      claim_whatsapp_revocations: {
+        Args: { p_limit?: number; p_lease_seconds?: number };
+        Returns: Database["public"]["Tables"]["whatsapp_instance_revocations"]["Row"][];
+      };
+      confirm_whatsapp_revocation: { Args: { p_id: string; p_lock_token: string }; Returns: boolean };
+      fail_whatsapp_revocation: {
+        Args: { p_id: string; p_lock_token: string; p_error: string; p_retry_seconds?: number | null };
+        Returns: boolean;
+      };
+      learn_whatsapp_lid: {
+        Args: { p_business_id: string; p_lid: string; p_phone_e164: string; p_source?: string };
+        Returns: "learned" | "learned_opt_out_applied" | "conflict" | "invalid_phone" | "unknown_business";
+      };
+      record_unresolved_opt_out: {
+        Args: { p_business_id: string; p_lid: string; p_instance_name?: string | null };
+        Returns: "recorded" | "resolved_via_map" | "invalid_lid" | "unknown_business";
+      };
+      claim_webhook_event: {
+        Args: { p_external_id: string; p_lease_seconds?: number };
+        Returns: Database["public"]["Tables"]["webhook_events"]["Row"][];
+      };
+      finish_webhook_event: {
+        Args: {
+          p_id: number;
+          p_lock_token: string;
+          p_result?: string;
+          p_corroboration_minutes?: number;
+          p_payload_scrubbed?: unknown;
+        };
+        Returns: boolean;
+      };
+      fail_webhook_event: { Args: { p_id: number; p_lock_token: string; p_error: string }; Returns: boolean };
+      purge_whatsapp_operational_data: {
+        Args: { p_tombstone_days?: number; p_unresolved_days?: number; p_webhook_pending_days?: number };
+        Returns: { revocations_deleted: number; unresolved_deleted: number; webhook_events_deleted: number }[];
       };
     };
     Enums: {

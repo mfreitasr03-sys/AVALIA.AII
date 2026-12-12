@@ -171,8 +171,16 @@ insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id
 select pg_temp.expect_error('revogação com valor diferente do saldo zero',
   $q$insert into credit_ledger (business_id, grant_id, entry_type, amount) values (pg_temp.biz('A'), pg_temp.grant_of('A', 'adjustment', 1), 'revoke', -1)$q$, '23514');
 insert into credit_ledger (business_id, grant_id, entry_type, amount) values (pg_temp.biz('A'), pg_temp.grant_of('A', 'adjustment', 1), 'revoke', 0);
-select pg_temp.check('release de concessão revogada não devolve crédito',
-  release_credit(pg_temp.msg('A', 4)) = 'lost' and pg_temp.rem(pg_temp.grant_of('A', 'adjustment', 1)) = 0);
+-- E12v.2: lost fecha o consumo e compensa uma vez (origem não ressuscita)
+select pg_temp.check('release de concessão revogada compensa sem ressuscitar a origem',
+  release_credit(pg_temp.msg('A', 4)) = 'compensated'
+  and pg_temp.rem(pg_temp.grant_of('A', 'adjustment', 1)) = 0);
+select pg_temp.check('par de compensação registrado e repetição é none',
+  exists (select 1 from credit_compensations cc
+           where cc.message_id = pg_temp.msg('A', 4)
+             and cc.origin_grant_id = pg_temp.grant_of('A', 'adjustment', 1)));
+select pg_temp.check('release repetido não compensa de novo',
+  release_credit(pg_temp.msg('A', 4)) = 'none');
 select pg_temp.expect_error('estorno direto em concessão revogada com saldo zero',
   $q$insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id) values (pg_temp.biz('A'), pg_temp.grant_of('A', 'adjustment', 1), 'refund', 1, pg_temp.msg('A', 4))$q$, '23514');
 
@@ -184,8 +192,11 @@ insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id
 reset role;
 update credit_grants set expires_at = now() - interval '1 second' where id = pg_temp.grant_of('A', 'adjustment', 2); -- simula o vencimento
 set role service_role;
-select pg_temp.check('release de concessão vencida não devolve crédito',
-  release_credit(pg_temp.msg('A', 5)) = 'lost' and pg_temp.rem(pg_temp.grant_of('A', 'adjustment', 2)) = 1);
+select pg_temp.check('release de concessão vencida compensa sem ressuscitar a origem',
+  release_credit(pg_temp.msg('A', 5)) = 'compensated'
+  and pg_temp.rem(pg_temp.grant_of('A', 'adjustment', 2)) = 1);
+select pg_temp.check('release vencido repetido é none',
+  release_credit(pg_temp.msg('A', 5)) = 'none');
 select pg_temp.expect_error('estorno direto em concessão vencida',
   $q$insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id) values (pg_temp.biz('A'), pg_temp.grant_of('A', 'adjustment', 2), 'refund', 1, pg_temp.msg('A', 5))$q$, '23514');
 
@@ -262,14 +273,16 @@ select pg_temp.expect_error('ciclo com fim antes do início',
   $q$update subscriptions set current_period_start = now(), current_period_end = now() - interval '1 day' where business_id = pg_temp.biz('A')$q$, '23514');
 
 -- ---------------------------------------------------------------- invariante: remaining = soma do ledger
+-- (E12v.2: 'compensate' fecha consumo sem alterar remaining da origem)
 select pg_temp.check('remaining confere com o ledger em todas as concessões',
   not exists (select 1 from credit_grants g
-               where g.remaining <> (select coalesce(sum(l.amount), 0) from credit_ledger l where l.grant_id = g.id))
+               where g.remaining <> (select coalesce(sum(l.amount), 0) from credit_ledger l
+                                      where l.grant_id = g.id and l.entry_type <> 'compensate'))
   and not exists (select 1 from credit_grants g
                where not exists (select 1 from credit_ledger l where l.grant_id = g.id and l.entry_type = 'grant')));
 select pg_temp.check('nenhuma mensagem com mais de um consumo em aberto',
   not exists (select message_id from (
                  select message_id, grant_id from credit_ledger
-                  where entry_type in ('consume', 'refund') and message_id is not null
+                  where entry_type in ('consume', 'refund', 'compensate') and message_id is not null
                   group by message_id, grant_id having -sum(amount) > 0) open_per_grant
                group by message_id having count(*) > 1));

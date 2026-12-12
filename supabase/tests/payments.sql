@@ -215,7 +215,11 @@ select pg_temp.check('reembolso após consumo parcial: revoga só o restante (3)
   and (select l.amount from credit_ledger l join credit_grants g on g.id = l.grant_id join payments p on p.id = g.payment_id
         where p.provider_payment_id = 'pay_P1' and l.entry_type = 'revoke') = -3
   and pg_temp.paystatus('pay_P1') = 'refunded');
-select pg_temp.check('crédito consumido não volta', release_credit(pg_temp.msg('A', 1)) = 'lost');
+-- E12v.2: consumo em concessão revogada fecha com compensação única
+select pg_temp.check('crédito consumido compensa uma vez, origem segue zerada',
+  release_credit(pg_temp.msg('A', 1)) = 'compensated'
+  and (select g.remaining from credit_grants g join payments p on p.id = g.payment_id where p.provider_payment_id = 'pay_P1') = 0);
+select pg_temp.check('compensação repetida é none', release_credit(pg_temp.msg('A', 1)) = 'none');
 -- total: 5 de 5 consumidos → revogação 0 encerra a concessão
 insert into credit_ledger (business_id, grant_id, entry_type, amount, message_id)
   select g.business_id, g.id, 'consume', -5, pg_temp.msg('A', 2)
@@ -224,7 +228,9 @@ select pg_temp.check('reembolso após consumo total: applied', pg_temp.ev('A', '
 select pg_temp.check('reembolso após consumo total: revogação 0 encerra a concessão',
   (select l.amount from credit_ledger l join credit_grants g on g.id = l.grant_id join payments p on p.id = g.payment_id
     where p.provider_payment_id = 'pay_P3' and l.entry_type = 'revoke') = 0);
-select pg_temp.check('estorno de mensagem não reabre concessão revogada', release_credit(pg_temp.msg('A', 2)) = 'lost');
+select pg_temp.check('compensação não reabre concessão revogada',
+  release_credit(pg_temp.msg('A', 2)) = 'compensated');
+select pg_temp.check('compensação total repetida é none', release_credit(pg_temp.msg('A', 2)) = 'none');
 select pg_temp.check('concessão revogada continua com saldo 0',
   (select g.remaining from credit_grants g join payments p on p.id = g.payment_id where p.provider_payment_id = 'pay_P3') = 0);
 select pg_temp.check('reembolso repetido: duplicate', pg_temp.ev('A', 'refunded', 'pay_P3', 'pack', 'essencial', 800, 5) = 'duplicate');
@@ -382,5 +388,6 @@ select pg_temp.check('nenhum pagamento com mais de uma concessão; nenhum ciclo 
   and not exists (select business_id, period_start from credit_grants where source = 'plan_cycle' group by 1, 2 having count(*) > 1));
 select pg_temp.check('concessão paga sempre ligada a pagamento pago ou estornado',
   not exists (select 1 from credit_grants g join payments p on p.id = g.payment_id where p.status not in ('paid', 'refunded')));
+-- E12v.2: 'compensate' fecha consumo sem alterar remaining da origem
 select pg_temp.check('remaining confere com o ledger',
-  not exists (select 1 from credit_grants g where g.remaining <> (select coalesce(sum(l.amount), 0) from credit_ledger l where l.grant_id = g.id)));
+  not exists (select 1 from credit_grants g where g.remaining <> (select coalesce(sum(l.amount), 0) from credit_ledger l where l.grant_id = g.id and l.entry_type <> 'compensate')));
